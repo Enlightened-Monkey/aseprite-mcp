@@ -1,7 +1,7 @@
 import os
-from ..core.commands import AsepriteCommand, lua_escape
-from ..core.lua import FIND_LAYER
+from ..core.commands import AsepriteCommand, lua_escape, missing
 from .. import mcp
+from ._lua import FIND_LAYER
 
 
 @mcp.tool()
@@ -20,7 +20,7 @@ async def flip_layer(
         direction: "horizontal" or "vertical"
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if direction not in ("horizontal", "vertical"):
         return "direction must be 'horizontal' or 'vertical'"
 
@@ -35,8 +35,8 @@ async def flip_layer(
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
     {FIND_LAYER}
-    local target = find_layer(spr, "{safe_layer}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_pixel_layer(spr, "{safe_layer}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
 
     local cel = target:cel(spr.frames[idx])
     if not cel then print("ERROR:No cel at that layer/frame") return end
@@ -92,7 +92,7 @@ async def rotate_layer(
         angle: Rotation angle: 90, 180, or 270 (clockwise)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if angle not in (90, 180, 270):
         return "angle must be 90, 180, or 270"
 
@@ -150,8 +150,8 @@ async def rotate_layer(
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
     {FIND_LAYER}
-    local target = find_layer(spr, "{safe_layer}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_pixel_layer(spr, "{safe_layer}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
 
     local cel = target:cel(spr.frames[idx])
     if not cel then print("ERROR:No cel at that layer/frame") return end
@@ -181,7 +181,7 @@ async def resize_canvas(filename: str, width: int, height: int) -> str:
         height: New canvas height in pixels
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if width <= 0 or height <= 0:
         return "Width and height must be > 0"
 
@@ -215,7 +215,7 @@ async def crop_canvas(filename: str, x: int, y: int, width: int, height: int) ->
         height: Height of the crop area
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if width <= 0 or height <= 0:
         return "Width and height must be > 0"
 

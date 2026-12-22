@@ -13,12 +13,21 @@ from ..core import pixels
 from ..pixelart import anim as A
 from ..pixelart import lint as L
 from ..pixelart.color import hex_to_rgb
+from ..core.commands import missing
 
 
 def _png(im) -> Image:
     buf = io.BytesIO()
     im.save(buf, format="PNG")
     return Image(data=buf.getvalue(), format="png")
+
+
+def _check_start_frame(filename: str, frame: int, append: bool = False) -> None:
+    """A typo in a first frame must not grow the file by dozens of frames; `append` allows the one after the last."""
+    n = pixels.frame_count(filename)
+    if not 1 <= frame <= n + append:
+        raise ValueError(f"Frame {frame} out of range (sprite has {n} frame{'s' if n != 1 else ''}"
+                         + (f"; a new one is added with start_frame={n + 1})" if append else ")"))
 
 
 def _strip(frames: list[np.ndarray], durations: list[int]):
@@ -46,7 +55,7 @@ def _load_frames(filename: str, layer: str, frames: str):
         durs = pixels.get_durations(filename)
         return [pixels.read_image(filename, i, layer) for i in idx], [durs[i - 1] for i in idx], idx
     if not os.path.exists(filename):
-        raise ValueError(f"File {filename} not found")
+        raise ValueError(missing(filename))
     from PIL import Image as PILImage, ImageSequence
     out, durs = [], []
     with PILImage.open(filename) as im:
@@ -191,6 +200,7 @@ async def animate_layer_path(
     if end_frame <= start_frame:
         return "end_frame must be after start_frame"
     try:
+        _check_start_frame(filename, start_frame)
         pixels.ensure_frames(filename, end_frame)
         src = pixels.read_image(filename, start_frame, layer_name)
         n = end_frame - start_frame + 1
@@ -224,7 +234,7 @@ async def squash_stretch(
     reads as constant. Anchor at the contact point (bottom for landing,
     top for hanging). Typical: 0.15-0.3 on impact frames, -0.1 to -0.2
     stretch just before and after. Nearest-neighbour: do a clean-up pass
-    (cleanup_sprite with steps="corners,jaggies") afterwards.
+    (cleanup_sprite with keep_details=false) afterwards.
 
     Args:
         filename: Aseprite file to modify
@@ -469,11 +479,11 @@ async def draw_slash_arc(
         return "frames must be between 1 and 4"
     try:
         cols = [hex_to_rgb(c) for c in (colors or ["#FFFFFF", "#9FE8FF", "#3E7BD9"])]
+        _check_start_frame(filename, start_frame, append=True)
         pixels.ensure_frames(filename, start_frame + frames - 1)
         h, w = pixels.read_image(filename, start_frame).shape[:2]
         arcs = A.slash_arc((w, h), (center_x, center_y), radius, start_deg, end_deg, thickness, cols, frames)
-        if layer_name not in pixels.list_layers(filename):
-            pixels.add_layer(filename, layer_name)
+        pixels.ensure_layer(filename, layer_name)
         for i, arc in enumerate(arcs):
             f = start_frame + i
             base = pixels.read_image(filename, f, layer_name)

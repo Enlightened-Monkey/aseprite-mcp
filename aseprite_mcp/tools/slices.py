@@ -1,6 +1,6 @@
 import json
 import os
-from ..core.commands import AsepriteCommand, lua_escape
+from ..core.commands import AsepriteCommand, lua_escape, missing
 from .. import mcp
 
 _FIND_SLICE = """
@@ -33,7 +33,7 @@ async def create_slice(
         height: Slice height
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if width <= 0 or height <= 0:
         return "Width and height must be > 0"
     if not name:
@@ -85,7 +85,7 @@ async def set_slice_center(
         height: Center-rect height
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if width <= 0 or height <= 0:
         return "Width and height must be > 0"
 
@@ -123,7 +123,7 @@ async def set_slice_pivot(filename: str, name: str, x: int, y: int) -> str:
         y: Pivot y, relative to the slice
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     safe_name = lua_escape(name)
     script = f"""
@@ -156,7 +156,7 @@ async def list_slices(filename: str) -> str:
         JSON array of {name, x, y, width, height, center?, pivot?}.
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     # Emit one JSON object per slice (name via Lua %q) instead of a
     # '|'-delimited line, so a '|' (or comma/colon) in a slice name can no
@@ -203,7 +203,7 @@ async def delete_slice(filename: str, name: str) -> str:
         name: Slice name to delete
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     safe_name = lua_escape(name)
     script = f"""

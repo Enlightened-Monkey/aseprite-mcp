@@ -1,9 +1,9 @@
 import json
 import os
 from typing import List, Dict, Any
-from ..core.commands import AsepriteCommand, lua_escape
-from ..core.lua import FIND_LAYER
+from ..core.commands import AsepriteCommand, lua_escape, missing
 from .. import mcp
+from ._lua import FIND_LAYER
 
 
 def _parse_hex_color(value: str) -> tuple[int, int, int] | None:
@@ -41,7 +41,7 @@ async def create_tilemap_layer(
         tile_height: Tile height in pixels
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if tile_width <= 0 or tile_height <= 0:
         return "Tile dimensions must be > 0"
 
@@ -99,7 +99,7 @@ async def draw_on_tile(
         pixels: List of {"x": int, "y": int, "color": "#RRGGBB"}
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if tile_index < 1:
         return "tile_index must be >= 1 (tile 0 is the reserved empty tile)"
     if not pixels:
@@ -124,8 +124,8 @@ async def draw_on_tile(
     local spr = app.activeSprite
     if not spr then print("ERROR:No active sprite") return end
 
-    local target = find_layer(spr, "{safe_layer}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
     if not target.isTilemap then print("ERROR:Layer is not a tilemap layer") return end
 
     local ts = target.tileset
@@ -179,15 +179,15 @@ async def set_tiles(
             (col/row are grid coordinates; tile_index 0 clears the cell)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if not tiles:
         return "Tiles list cannot be empty"
 
     entries = []
-    for t in tiles:
-        entries.append(
-            f"{{{int(t.get('col', 0))},{int(t.get('row', 0))},{int(t.get('tile_index', 0))}}}"
-        )
+    for n, t in enumerate(tiles):
+        if lacking := [k for k in ("col", "row", "tile_index") if k not in t]:
+            return f"Failed to set tiles: tiles[{n}] has no {', '.join(lacking)} (given: {', '.join(map(str, t))}); nothing was written"
+        entries.append(f"{{{int(t['col'])},{int(t['row'])},{int(t['tile_index'])}}}")
     tiles_lua = ", ".join(entries)
 
     safe_layer = lua_escape(layer_name)
@@ -199,8 +199,8 @@ async def set_tiles(
     local idx = {frame_index}
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
-    local target = find_layer(spr, "{safe_layer}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
     if not target.isTilemap then print("ERROR:Layer is not a tilemap layer") return end
 
     local ts = target.tileset
@@ -285,7 +285,7 @@ async def get_tile_at(
         JSON with {col, row, tile_index} (0 = empty).
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     safe_layer = lua_escape(layer_name)
     script = f"""
@@ -296,8 +296,8 @@ async def get_tile_at(
     local idx = {frame_index}
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
-    local target = find_layer(spr, "{safe_layer}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
     if not target.isTilemap then print("ERROR:Layer is not a tilemap layer") return end
 
     local grid = spr.gridBounds
@@ -338,7 +338,7 @@ async def get_tilemap_info(filename: str, layer_name: str) -> str:
         excluding the empty tile 0), map_cols, map_rows.
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     safe_layer = lua_escape(layer_name)
     script = f"""
@@ -346,8 +346,8 @@ async def get_tilemap_info(filename: str, layer_name: str) -> str:
     local spr = app.activeSprite
     if not spr then print("ERROR:No active sprite") return end
 
-    local target = find_layer(spr, "{safe_layer}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
     if not target.isTilemap then print("ERROR:Layer is not a tilemap layer") return end
 
     local ts = target.tileset

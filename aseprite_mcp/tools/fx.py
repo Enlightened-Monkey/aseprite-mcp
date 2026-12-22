@@ -1,8 +1,9 @@
 import os
-from ..core.commands import AsepriteCommand, lua_escape
-from ..core.lua import FIND_LAYER, NORMALIZE_CEL, PSET, HSL
+from ..core.commands import AsepriteCommand, lua_escape, missing
+from ..core.lua import NORMALIZE_CEL, PSET, HSL
 from ..core.colors import parse_hex_color
 from .. import mcp
+from ._lua import FIND_LAYER
 
 
 def _parse_hex_color(value: str) -> tuple[int, int, int] | None:
@@ -34,7 +35,7 @@ async def outline_cel(
             rounded outline (default False)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     rgb = _parse_hex_color(color)
     if rgb is None:
@@ -52,8 +53,9 @@ async def outline_cel(
     local idx = {frame_index}
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
-    local target = find_layer(spr, "{safe_layer}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
+    if target.isGroup then print("ERROR:Layer is a group: " .. target.name) return end
 
     app.transaction(function()
         local cel = normalize_cel(spr, target, spr.frames[idx], false)
@@ -114,7 +116,7 @@ async def replace_color(
         tolerance: Per-channel tolerance 0-255 (default 0 = exact match)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     src = _parse_hex_color(from_color)
     dst = _parse_hex_color(to_color)
@@ -134,8 +136,8 @@ async def replace_color(
     local idx = {frame_index}
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
-    local target = find_layer(spr, "{safe_layer}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
 
     local cel = target:cel(spr.frames[idx])
     if not cel then print("ERROR:No cel at that layer/frame") return end
@@ -202,7 +204,7 @@ async def adjust_hsl(
         lightness_shift: Lightness delta, -100 to 100
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if not (-360 <= hue_shift <= 360):
         return "hue_shift must be between -360 and 360"
     if not (-100 <= saturation_shift <= 100):
@@ -220,8 +222,8 @@ async def adjust_hsl(
     local idx = {frame_index}
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
-    local target = find_layer(spr, "{safe_layer}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
 
     local cel = target:cel(spr.frames[idx])
     if not cel then print("ERROR:No cel at that layer/frame") return end
@@ -294,7 +296,7 @@ async def apply_dither_gradient(
         create_if_missing: Create the cel if it does not exist
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if width <= 0 or height <= 0:
         return "Width and height must be > 0"
 
@@ -319,8 +321,9 @@ async def apply_dither_gradient(
     local idx = {frame_index}
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
-    local target = find_layer(spr, "{safe_layer}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
+    if target.isGroup then print("ERROR:Layer is a group: " .. target.name) return end
 
     local bayer = {{
         {{ 0,  8,  2, 10}},
@@ -396,7 +399,7 @@ async def apply_dither_pattern(
         create_if_missing: Create the cel if it does not exist
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if width <= 0 or height <= 0:
         return "Width and height must be > 0"
     if not (0 <= density <= 1):
@@ -421,8 +424,9 @@ async def apply_dither_pattern(
     local idx = {frame_index}
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
-    local target = find_layer(spr, "{safe_layer}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
+    if target.isGroup then print("ERROR:Layer is a group: " .. target.name) return end
 
     local bayer = {{
         {{ 0,  8,  2, 10}},

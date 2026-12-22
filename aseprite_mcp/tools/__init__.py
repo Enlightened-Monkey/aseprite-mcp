@@ -23,3 +23,7 @@ from . import generators
 from . import anim_craft
 from . import projection_tools
 from . import structure_tools
+from . import organize
+from . import pixel_map
+from . import proposals
+from . import reference_tools

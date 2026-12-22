@@ -10,7 +10,7 @@ from typing import Optional
 
 from PIL import Image
 
-from ..core.commands import AsepriteCommand, lua_escape
+from ..core.commands import AsepriteCommand, lua_escape, missing
 from ..core.colors import parse_hex_color
 from ..core.lua import FIND_LAYER, NORMALIZE_CEL
 from ..core import fonts as fontlib
@@ -173,7 +173,7 @@ async def draw_text(
         create_if_missing: Create the layer/cel if absent (default True)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if anchor not in _ANCHORS:
         return f"Invalid anchor '{anchor}'. Expected one of: {', '.join(sorted(_ANCHORS))}"
 
@@ -242,17 +242,14 @@ async def draw_text(
     blit_y = origin_y + min_y
     safe_png = lua_escape(os.path.abspath(tmp.name).replace("\\", "/"))
     layer_lookup = (
-        f'local target = find_layer(spr, "{lua_escape(layer_name)}")'
+        f'local target, why = {"layer_for" if create_if_missing else "find_layer"}(spr, "{lua_escape(layer_name)}")\n'
+        f'    if why then print("ERROR:" .. why) return end'
         if layer_name else
         "local target = app.activeLayer or spr.layers[1]"
     )
     create_layer = (
         f'''
-        if not target then
-            if not {str(create_if_missing).lower()} then print("ERROR:Layer not found") return end
-            target = spr:newLayer()
-            target.name = "{lua_escape(layer_name)}"
-        end''' if layer_name else
+        if not target then print("ERROR:Layer not found") return end''' if layer_name else
         '''
         if not target then print("ERROR:No layer to draw on") return end'''
     )

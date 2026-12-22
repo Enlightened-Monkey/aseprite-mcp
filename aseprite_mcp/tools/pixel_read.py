@@ -1,9 +1,9 @@
 import json
 import os
-from ..core.commands import AsepriteCommand, lua_escape
-from ..core.lua import FIND_LAYER
+from ..core.commands import AsepriteCommand, lua_escape, missing
 from .analysis import _FLATTEN_FRAME
 from .. import mcp
+from ._lua import FIND_LAYER
 
 
 @mcp.tool()
@@ -24,7 +24,7 @@ async def get_pixel_color(
         frame_index: Frame index starting at 1
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     safe_layer = lua_escape(layer_name)
     script = f"""
@@ -37,8 +37,8 @@ async def get_pixel_color(
     local cel = nil
     if "{safe_layer}" ~= "" then
         {FIND_LAYER}
-        local target = find_layer(spr, "{safe_layer}")
-        if not target then print("ERROR:Layer not found") return end
+        local target, why = find_layer(spr, "{safe_layer}")
+        if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
         cel = target:cel(spr.frames[idx])
         if not cel then print("ERROR:No cel at that layer/frame") return end
     else
@@ -102,7 +102,7 @@ async def get_pixels_rect(
         JSON array of {x, y, hex, r, g, b, a} objects
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if width <= 0 or height <= 0:
         return "Width and height must be > 0"
 
@@ -120,8 +120,8 @@ async def get_pixels_rect(
     local cel = nil
     if "{safe_layer}" ~= "" then
         {FIND_LAYER}
-        local target = find_layer(spr, "{safe_layer}")
-        if not target then print("ERROR:Layer not found") return end
+        local target, why = find_layer(spr, "{safe_layer}")
+        if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
         cel = target:cel(spr.frames[idx])
         if not cel then print("ERROR:No cel at that layer/frame") return end
     else
@@ -190,7 +190,7 @@ async def get_composite_pixel(filename: str, x: int, y: int, frame_index: int = 
         frame_index: Frame index starting at 1
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     script = f"""
     {_FLATTEN_FRAME}
@@ -199,7 +199,7 @@ async def get_composite_pixel(filename: str, x: int, y: int, frame_index: int = 
     local idx = {frame_index}
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
     local clone = Sprite(spr)
-    clone:flatten()
+    flatten_visible(clone)
     local img = flatten_frame(clone, idx, nil)
     local r, g, b, a = 0, 0, 0, 0
     if {x} >= 0 and {y} >= 0 and {x} < img.width and {y} < img.height then
@@ -250,7 +250,7 @@ async def get_composite_rect(
         JSON array of {x, y, hex, r, g, b, a} objects
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if width <= 0 or height <= 0:
         return "Width and height must be > 0"
 
@@ -262,7 +262,7 @@ async def get_composite_rect(
     local idx = {frame_index}
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
     local clone = Sprite(spr)
-    clone:flatten()
+    flatten_visible(clone)
     local img = flatten_frame(clone, idx, nil)
     local iw, ih = img.width, img.height
     for py = {y}, {y_end} do

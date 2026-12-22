@@ -2,7 +2,8 @@
 
 Each injector returns (corrupted, mask) where mask marks exactly the pixels
 it changed, so detection (did the linter flag them?) and repair (did
-cleanup restore them?) can be measured against ground truth.
+cleanup restore them?) can be measured against ground truth. CONTROLS are
+deliberate styles that must come out unchanged (negative controls).
 """
 import numpy as np
 from PIL import Image
@@ -92,6 +93,102 @@ def base_bean() -> np.ndarray:
 
 
 BASES = {"orb": base_orb, "shapes": base_shapes, "bean": base_bean}
+
+
+# ------------------------------------------------------- negative controls
+# Deliberate styles a finisher must leave alone: any change made to one of
+# these is harm. They are drawn procedurally, like the bases.
+
+def _erode(mask: np.ndarray) -> np.ndarray:
+    pad = np.pad(mask, 1)
+    return mask & pad[:-2, 1:-1] & pad[2:, 1:-1] & pad[1:-1, :-2] & pad[1:-1, 2:]
+
+
+def _edge_of(mask: np.ndarray) -> np.ndarray:
+    return mask & ~_erode(mask)
+
+
+def ctl_iso_floor() -> np.ndarray:
+    """2:1 isometric tile: runs of 2 are the rule, and the top face has an ink rim."""
+    top = _polygon(40, 48, [(24, 0), (47, 12), (24, 24), (0, 12)])
+    left = _polygon(40, 48, [(0, 12), (24, 24), (24, 36), (0, 24)]) & ~top
+    right = _polygon(40, 48, [(24, 24), (47, 12), (47, 24), (24, 36)]) & ~top & ~left
+    img = np.zeros((40, 48, 4), np.uint8)
+    for m, c in ((top, FILL[2]), (left, FILL[1]), (right, FILL[0])):
+        img[m] = (*c, 255)
+    m = top | left | right
+    img = _outline_inside(img, m)
+    img[_edge_of(top) & ~_edge_of(m)] = (*INK, 255)
+    return img
+
+
+def ctl_dither() -> np.ndarray:
+    """A 56 px sphere with a checker-dithered terminator between two ramp steps."""
+    m = _disc(60, 60, 29.5, 29.5, 27.5, 27.5)
+    img = _shade(m, FILL)
+    ys, xs = np.nonzero(m)
+    t = ((xs - 29.5) * -1 + (ys - 29.5) * -1) / 38.9
+    band = (t > -0.55) & (t < -0.25) & ((xs + ys) % 2 == 0)
+    img[ys[band], xs[band], :3] = FILL[0]
+    img[ys[(t >= -0.55) & (t <= -0.25) & ~band], xs[(t >= -0.55) & (t <= -0.25) & ~band], :3] = FILL[1]
+    return _outline_inside(img, m)
+
+
+def ctl_dark_rim() -> np.ndarray:
+    """Dark body with a light 1 px rim instead of an ink outline."""
+    m = _disc(36, 36, 17.5, 17.5, 14.5, 13.5)
+    img = _shade(m, [(24, 28, 52), (34, 40, 76), (52, 62, 108)])
+    return _outline_inside(img, m, colour=(150, 172, 224))
+
+
+def ctl_outline2() -> np.ndarray:
+    """A deliberate 2 px ink outline."""
+    m = _disc(40, 40, 19.5, 19.5, 16.5, 16.5)
+    img = _shade(m, FILL)
+    ink = m & ~_erode(_erode(m))
+    img[ink] = (*INK, 255)
+    return img
+
+
+def ctl_selective_outline() -> np.ndarray:
+    """Outline tinted by the fill beside it: dark on the shadow side, light on the lit side."""
+    m = _disc(40, 40, 19.5, 19.5, 16.5, 16.5)
+    img = _shade(m, FILL)
+    out = img.copy()
+    cy, cx = 19.5, 19.5
+    for y, x in zip(*np.nonzero(_edge_of(m))):
+        nb = _inner_neighbour(img, np.zeros(m.shape, bool), x, y)
+        fill = img[nb[1], nb[0], :3] if nb else img[y, x, :3]
+        lit = (x - cx) + (y - cy) < 0
+        out[y, x, :3] = _mix(tuple(int(v) for v in fill), INK, 0.4 if lit else 0.8)
+    return out
+
+
+def ctl_soft_cloud() -> np.ndarray:
+    """Outline-free cloud: bumpy silhouette with notches, flat light tones."""
+    m = np.zeros((36, 64), bool)
+    for cx, cy, r in ((14, 24, 9), (26, 17, 11), (40, 20, 10), (50, 25, 8), (32, 26, 9)):
+        m |= _disc(36, 64, cx, cy, r, r)
+    m[30:] = False
+    return _shade(m, [(172, 190, 226), (214, 226, 246), (250, 252, 255)], light=(-0.3, -1))
+
+
+def ctl_sparkles() -> np.ndarray:
+    """A small gem with 4-point stars and single twinkles floating in the air."""
+    m = _disc(48, 48, 23.5, 27.5, 7.5, 7.5)
+    img = _outline_inside(_shade(m, FILL2), m)
+    white, pale = (255, 255, 255, 255), (255, 244, 190, 255)
+    for cx, cy, r, c in ((8, 8, 3, white), (38, 12, 2, pale), (40, 38, 3, white)):
+        img[cy, cx - r:cx + r + 1] = c
+        img[cy - r:cy + r + 1, cx] = c
+    for x, y in ((18, 5), (6, 30), (30, 4), (42, 24)):
+        img[y, x] = pale
+    return img
+
+
+CONTROLS = {"iso_floor": ctl_iso_floor, "dither": ctl_dither, "dark_rim": ctl_dark_rim,
+            "outline2": ctl_outline2, "selective_outline": ctl_selective_outline,
+            "soft_cloud": ctl_soft_cloud, "sparkles": ctl_sparkles}
 
 
 # ---------------------------------------------------------------- helpers

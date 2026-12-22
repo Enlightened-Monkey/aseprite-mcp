@@ -41,8 +41,8 @@ def build_native_command_script(
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
     app.activeFrame = spr.frames[idx]
     if "{safe_layer}" ~= "" then
-        local target = find_layer(spr, "{safe_layer}")
-        if not target then print("ERROR:Layer not found") return end
+        local target, why = find_layer(spr, "{safe_layer}")
+        if not target then print("ERROR:" .. (why or "Layer not found")) return end
         app.activeLayer = target
     end
     {sel_set}

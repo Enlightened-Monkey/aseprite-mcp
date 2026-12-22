@@ -11,7 +11,7 @@ from collections import Counter
 
 import numpy as np
 
-from .color import delta_e, hue_delta, lightness, palette_budget, rgb_to_hex, rgb_to_hsv
+from .color import hue_delta, lightness, oklab, palette_budget, rgb_to_hex, rgb_to_hsv
 
 _N8 = [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)]
 _N4 = [(0, -1), (-1, 0), (1, 0), (0, 1)]
@@ -156,22 +156,25 @@ def line_masks(img, colors=None) -> list[tuple[int, np.ndarray, bool]]:
     """(colour key, mask, certain) for every line colour.
 
     With explicit colours, the mask is every pixel of that colour. Otherwise
-    the line art is detected by shape (see structure.analyze) and each mask
-    holds only the detected line pixels of one colour, so dark shading in
-    the same colour is left out. Masks that are mostly silhouette outline
-    are "certain"; inner line art findings are reported at info level.
+    the line art is detected by shape (see structure.analyze) and certainty
+    is judged per pixel: a colour yields one mask of its silhouette outline
+    pixels (certain) and one of its inner line pixels (reported at info
+    level), so dark shading in the same colour is left out and an outline
+    colour reused inside does not make the inner lines "certain".
     """
     keys = _keys(img)
     if colors is not None:
         return [(k, keys == k, True) for k, _ in _resolve_line_colors(img, colors)]
-    from .structure import ROLES, analyze as _structure
+    from .structure import analyze as _structure
     res = _structure(img)
     out = []
-    outline = res["roles"] == ROLES.index("outline")
     for k in np.unique(keys[res["lines"]]):
         k = int(k)
         mask = res["lines"] & (keys == k)
-        out.append((k, mask, bool((mask & outline).sum() * 2 >= mask.sum())))
+        for certain in (True, False):
+            part = mask & (res["outline"] == certain)
+            if part.any():
+                out.append((k, part, certain))
     return out
 
 
@@ -189,64 +192,76 @@ def _split_by_certainty(check, found, warn_msg):
 
 # ---------------------------------------------------------- L-corners
 
-def _run_len(mask: np.ndarray, x: int, y: int, dx: int, dy: int) -> int:
-    h, w = mask.shape
-    n = 0
-    while 0 <= x < w and 0 <= y < h and mask[y, x]:
-        n += 1
-        x += dx
-        y += dy
-    return n
+def _l_candidates(m: np.ndarray, keep_joins: bool = True) -> np.ndarray:
+    """Pixels that are redundant corners of a 1-px stroke, judged on mask `m`.
+    keep_joins=False also takes the corner at the end of a 4+ px run (for a stroke known to be one curve)."""
+    h, w = m.shape
+    pad = np.zeros((h + 6, w + 6), dtype=bool)   # views of one padded copy: this runs thousands of times on small windows
+    pad[3:-3, 3:-3] = m
+
+    def at(dx, dy):
+        return pad[3 + dy:3 + dy + h, 3 + dx:3 + dx + w]
+
+    straight = (at(-1, 0) & at(1, 0)) | (at(0, -1) & at(0, 1))  # middle of a run or a T-junction
+    out = np.zeros_like(m)
+    for hx in (-1, 1):
+        for vy in (-1, 1):
+            ok = m & ~straight & at(hx, 0) & at(0, vy) & ~at(hx, vy)  # empty diagonal: a thin line
+            if not ok.any():
+                continue
+            for ox, oy in _N8:
+                # Every other stroke neighbour must stay connected to H or V without P.
+                if (ox, oy) not in ((hx, 0), (0, vy)) and max(abs(ox - hx), abs(oy)) > 1 \
+                        and max(abs(ox), abs(oy - vy)) > 1:
+                    ok &= ~at(ox, oy)
+            # Both arms >= 3 px long: a deliberate right angle.
+            ok &= ~(at(hx, 0) & at(2 * hx, 0) & at(0, vy) & at(0, 2 * vy))
+            # A 4+ px wall meeting a line is a join (an isometric edge on a vertical), not a double.
+            if keep_joins:
+                ok &= ~(at(hx, 0) & at(0, vy) & at(0, 2 * vy) & at(0, 3 * vy))
+                ok &= ~(at(0, vy) & at(hx, 0) & at(2 * hx, 0) & at(3 * hx, 0))
+            out |= ok
+    return out
 
 
-def find_l_corners(mask: np.ndarray) -> list[tuple[int, int]]:
+def find_l_corners(mask: np.ndarray, silhouette: np.ndarray | None = None, keep_joins: bool = True) -> list[tuple[int, int]]:
     """Redundant corner pixels of 1-px strokes ("pixel-perfect" violations).
 
     A pixel P is redundant when it has a horizontal neighbour H and a
     vertical neighbour V in the stroke, the cell diagonal between H and V is
     empty (so this is a thin line, not a filled area), every other stroke
     neighbour of P stays connected to H or V without P, and the corner is not
-    a deliberate right angle (both arms at least 3 px long). Detection is
-    greedy, so of two overlapping candidates only one is reported.
+    a deliberate right angle (both arms at least 3 px long).
+
+    Two corners side by side on a staircase are alternatives: either one can
+    go, not both. All candidates are collected first and conflicts are
+    resolved by position, not scan order: the pixel on the silhouette boundary
+    (`silhouette`, bool mask; air touching) stays and its inner twin goes.
+    Without a silhouette, ties are settled by coordinates and carry no meaning.
     """
     m = mask.copy()
-    h, w = m.shape
     found = []
-
-    def at(x, y):
-        return 0 <= x < w and 0 <= y < h and m[y, x]
-
-    for y in range(h):
-        for x in range(w):
-            if not m[y, x]:
+    while True:
+        ys, xs = np.nonzero(_l_candidates(m, keep_joins))
+        if not len(ys):
+            return found
+        order = sorted(zip(ys.tolist(), xs.tolist()),
+                       key=lambda p: (bool(silhouette[p]) if silhouette is not None else False, p))
+        blocked = np.zeros_like(m)
+        for y, x in order:
+            if blocked[y, x]:
                 continue
-            if (at(x - 1, y) and at(x + 1, y)) or (at(x, y - 1) and at(x, y + 1)):
-                continue  # middle of a straight run or a T-junction
-            for hx in (-1, 1):
-                for vy in (-1, 1):
-                    if not (at(x + hx, y) and at(x, y + vy)) or at(x + hx, y + vy):
-                        continue
-                    others = [(x + dx, y + dy) for dx, dy in _N8
-                              if (dx, dy) not in ((hx, 0), (0, vy)) and at(x + dx, y + dy)]
-                    hx_, vy_ = (x + hx, y), (x, y + vy)
-                    if any(max(abs(ox - hx_[0]), abs(oy - hx_[1])) > 1 and
-                           max(abs(ox - vy_[0]), abs(oy - vy_[1])) > 1 for ox, oy in others):
-                        continue
-                    if _run_len(m, x, y, hx, 0) >= 3 and _run_len(m, x, y, 0, vy) >= 3:
-                        continue
-                    found.append((x, y))
-                    m[y, x] = False
-                    break
-                if not m[y, x]:
-                    break
-    return found
+            found.append((x, y))
+            m[y, x] = False
+            # A removal can change candidates up to 2 px away: settle them next round.
+            blocked[max(0, y - 2):y + 3, max(0, x - 2):x + 3] = True
 
 
 def check_l_corners(img: np.ndarray, colors: list[str] | None = None) -> list[dict]:
-    keys = _keys(img)
+    edge = _silhouette_edge(_keys(img))
     found = []
     for key, mask, certain in line_masks(img, colors):
-        found += [(p, certain) for p in find_l_corners(mask)]
+        found += [(p, certain) for p in find_l_corners(mask, edge)]
     return _split_by_certainty("l_corners", found, lambda n:
         f"{n} doubled corner pixel(s) thicken 1-px lines into L-shapes; remove them so the "
         "line steps diagonally (pixel-perfect).")
@@ -254,7 +269,7 @@ def check_l_corners(img: np.ndarray, colors: list[str] | None = None) -> list[di
 
 # ------------------------------------------------------------ jaggies
 
-def _thin_chains(mask: np.ndarray) -> list[list[tuple[int, int]]]:
+def _thin_chains(mask: np.ndarray, silhouette: np.ndarray | None = None) -> list[list[tuple[int, int]]]:
     """Ordered pixel chains of the 1-px-wide parts of a mask.
 
     Pixels inside any 2x2 block are fills, not lines, and are dropped; so
@@ -267,15 +282,14 @@ def _thin_chains(mask: np.ndarray) -> list[list[tuple[int, int]]]:
         for dx in (0, 1):
             fat[dy:dy + block.shape[0], dx:dx + block.shape[1]] |= block
     m &= ~fat
-    for x, y in find_l_corners(m):
+    for x, y in find_l_corners(m, silhouette):
         m[y, x] = False
-    h, w = m.shape
+    pts = list(zip(*np.nonzero(m)))
+    on = {(x, y) for y, x in pts}   # a set lookup beats indexing the array: this runs thousands of times on small windows
 
     def nbs(x, y):
-        return [(x + dx, y + dy) for dx, dy in _N8
-                if 0 <= x + dx < w and 0 <= y + dy < h and m[y + dy, x + dx]]
+        return [(x + dx, y + dy) for dx, dy in _N8 if (x + dx, y + dy) in on]
 
-    pts = list(zip(*np.nonzero(m)))
     degree = {(x, y): len(nbs(x, y)) for y, x in pts}
     ok = {p for p, d in degree.items() if d <= 2}
     seen, chains = set(), []
@@ -331,6 +345,21 @@ def _slope_value(run) -> float:
     return float(run["len"] - 1)
 
 
+def _turn(a: dict, b: dict, k: int) -> int:
+    """Sideways step (-1, 0, 1) from the end of run a to the start of run b along axis k (0 = x, 1 = y)."""
+    d = int(b["pixels"][0][k] - a["pixels"][-1][k])
+    return (d > 0) - (d < 0)
+
+
+def is_vertex(runs: list[dict], i: int) -> bool:
+    """Run i is the tip where two straight lines meet: the sideways step reverses and the run is longer than both neighbours."""
+    a, b, c = runs[i - 1], runs[i], runs[i + 1]
+    if a["axis"] is None or a["axis"] != c["axis"] or b["axis"] != a["axis"] or b["len"] <= max(a["len"], c["len"]):
+        return False
+    k = 1 if a["axis"] == "h" else 0
+    return _turn(a, b, k) * _turn(b, c, k) < 0
+
+
 def jaggy_runs(runs: list[dict]) -> list[int]:
     """Indices of runs that break the staircase rhythm.
 
@@ -338,8 +367,10 @@ def jaggy_runs(runs: list[dict]) -> list[int]:
     Plateaus are collapsed, then a run is a jaggy when it is a local extreme
     that sits right next to another local extreme (a zig-zag such as 1-2-1
     or 3-2-3 inside a trend), or an outlier between two equal neighbours
-    (2-2-1-2-2). Steady alternation of two neighbouring lengths over 4+ runs
-    (2-3-2-3) is how non-integer slopes look and is accepted.
+    (2-2-1-2-2). Steady alternation of two lengths over 4+ runs (2-3-2-3,
+    3-1-3-1) is how non-integer slopes look and is accepted, and so is the
+    longer run at the tip where two straight lines meet (the corner of an
+    isometric tile).
     """
     segs, cur = [], []
     for i, r in enumerate(runs):
@@ -376,7 +407,7 @@ def jaggy_runs(runs: list[dict]) -> list[int]:
                 j += 1
             window = list(range(ext[g] - 1, ext[j] + 2))
             wvals = {groups[k][0] for k in window}
-            periodic = len(wvals) == 2 and abs(max(wvals) - min(wvals)) == 1 and len(window) >= 4
+            periodic = len(wvals) == 2 and len(window) >= 4
             if j > g and not periodic:
                 for k in range(ext[g], ext[j] + 1):
                     bad.update(groups[k][1])
@@ -385,24 +416,39 @@ def jaggy_runs(runs: list[dict]) -> list[int]:
                 single = len(groups[k][1]) == 1
                 same_sides = groups[k - 1][0] == groups[k + 1][0]
                 plateau_sides = len(groups[k - 1][1]) >= 2 or len(groups[k + 1][1]) >= 2
-                if single and same_sides and plateau_sides:
+                if single and same_sides and plateau_sides and not is_vertex(runs, groups[k][1][0]):
                     bad.update(groups[k][1])
             g = j + 1
     return sorted(bad)
 
 
+ORGANIC_SHARE = 0.5   # share of a chain's steps that are irregular
+ORGANIC_MIN_RUNS = 12
+
+
 def check_jaggies(img: np.ndarray, colors: list[str] | None = None) -> list[dict]:
-    keys = _keys(img)
-    found = []
+    found, organic = [], []
     for key, mask, certain in line_masks(img, colors):
         for chain in _thin_chains(mask):
             runs = chain_runs(chain)
-            for i in jaggy_runs(runs):
+            bad = jaggy_runs(runs)
+            # A contour that is irregular all along (rocks, a heap, foliage) is drawn
+            # that way; a step that breaks an otherwise regular line is a mistake.
+            if len(runs) >= ORGANIC_MIN_RUNS and len(bad) >= ORGANIC_SHARE * (len(runs) - 2):
+                organic += [p for i in bad for p in runs[i]["pixels"]]
+                continue
+            for i in bad:
                 found += [(p, certain) for p in runs[i]["pixels"]]
-    return _split_by_certainty("jaggies", found, lambda n:
+    issues = _split_by_certainty("jaggies", found, lambda n:
         f"{n} pixel(s) in line steps that break the staircase rhythm. Straight lines need equal "
         "steps; curves need step lengths that shrink then grow smoothly (e.g. 4-3-2-1-1-2-3-4, not 3-1-3 "
         "or 1-2-1).")
+    if organic:
+        issues.append(_issue("jaggies", "info",
+            f"{len(organic)} pixel(s) in contours that are irregular all along (rocks, a heap, foliage). "
+            "Fine when the shape is organic; smooth the steps only if it should read as a clean curve.",
+            organic))
+    return issues
 
 
 # ------------------------------------------------------------ banding
@@ -453,6 +499,13 @@ def band_chains(keys: np.ndarray, min_rows: int = 3) -> list[list[dict]]:
                         continue
                     p.append((ca, cb, (a0, a1), (b0, b1), side))
         pairs.append(p)
+    # Next-row lookup by (colours, side): chains look for the same band one row down.
+    index = []
+    for p in pairs:
+        row = {}
+        for cand in p:
+            row.setdefault((cand[0], cand[1], cand[4]), []).append(cand)
+        index.append(row)
 
     chains, used = [], set()
     for y in range(len(pairs)):
@@ -464,10 +517,10 @@ def band_chains(keys: np.ndarray, min_rows: int = 3) -> list[list[dict]]:
             while cy + 1 < len(pairs):
                 ca, cb, (a0, a1), (b0, b1), side = cur
                 nxt = None
-                for cand in pairs[cy + 1]:
+                for cand in index[cy + 1].get((ca, cb, side), ()):
                     na, nb, (c0, c1), (d0, d1), nside = cand
                     stair = c0 == a1 + 1 or c1 == a0 - 1
-                    if (na, nb, nside) == (ca, cb, side) and stair and d1 - d0 == b1 - b0:
+                    if stair and d1 - d0 == b1 - b0:
                         nxt = cand
                         break
                 if not nxt:
@@ -475,7 +528,7 @@ def band_chains(keys: np.ndarray, min_rows: int = 3) -> list[list[dict]]:
                 cy, cur = cy + 1, nxt
                 chain.append((cy, cur))
             thin = all(b1 == b0 for _, (_, _, _, (b0, b1), _) in chain)
-            cover = np.mean([(b1 - b0 + 1) / (a1 - a0 + 1) for _, (_, _, (a0, a1), (b0, b1), _) in chain])
+            cover = sum((b1 - b0 + 1) / (a1 - a0 + 1) for _, (_, _, (a0, a1), (b0, b1), _) in chain) / len(chain)
             if len(chain) >= (min_rows + 1 if thin else min_rows) and cover > 0.6:
                 used.update(chain)
                 chains.append([{"row": ry, "a": a, "b": b, "side": side, "a_color": ca, "b_color": cb}
@@ -491,7 +544,8 @@ def band_is_aa(chain: list[dict], k: np.ndarray, lmask: np.ndarray, lum: np.ndar
     tone strips that model a form (a tusk, a rope, a pipe) are not.
     """
     first = chain[0]
-    a_line = sum(lmask[st["row"], st["a"][0]:st["a"][1] + 1].mean() > 0.5 for st in chain)
+    a_line = sum(lmask[st["row"], st["a"][0]:st["a"][1] + 1].sum() * 2 > st["a"][1] - st["a"][0] + 1
+                 for st in chain)
     far = first["b"][1] + 1 if first["side"] == 1 else first["b"][0] - 1
     if a_line < len(chain) / 2 or not 0 <= far < k.shape[1] or k[first["row"], far] == -1:
         return False
@@ -530,13 +584,17 @@ def check_banding(img: np.ndarray, min_rows: int = 3) -> list[dict]:
 
 # ------------------------------------------------------------- pillow
 
+PILLOW_SPREAD = 0.05  # lightness within a ring
+
+
 def check_pillow_shading(img: np.ndarray) -> list[dict]:
     """Shading that brightens toward the centre equally from every side.
 
     Rings are measured by distance from the silhouette edge; a uniform
     outline ring (one colour) is skipped. Pillow shading shows lightness
     rising ring after ring while the first shaded ring is about equally
-    dark on all four sides (no light direction).
+    dark on all four sides (no light direction) and every ring is one tone
+    all round.
     """
     opaque = img[..., 3] > 0
     if opaque.sum() < 64:
@@ -560,6 +618,13 @@ def check_pillow_shading(img: np.ndarray) -> list[dict]:
     rings = [k for k in range(first, first + 6) if (depth == k).sum() >= 8]
     if len(rings) < 3:
         return []
+    # Pillow shading is a function of depth alone: each ring is about one tone all
+    # round. Painted texture, features and a light direction spread the rings.
+    # Only the outer four are judged: deeper rings of an irregular shape are mixed by its far ends.
+    for k in rings[:4]:
+        r = light[depth == k]
+        if (np.abs(r - np.median(r)) < PILLOW_SPREAD).mean() < 0.8:
+            return []
     means = [light[depth == k].mean() for k in rings]
     steps = np.diff(means)
     if steps.min() < -0.02 or (steps > 0.02).sum() < 2:
@@ -581,6 +646,24 @@ def check_pillow_shading(img: np.ndarray) -> list[dict]:
 
 # ------------------------------------------------------------ colours
 
+NEAR_DELTA = 3.0
+SPECK_SIZE = 3       # same-colour regions up to this size are specks, not ramp steps
+MAX_PAIR_COLORS = 3000
+
+
+def near_duplicate_pairs(cols: np.ndarray, delta: float = NEAR_DELTA) -> np.ndarray:
+    """(i, j) index pairs, i < j, of colours (n, 3) closer than `delta` in OKLab x 100."""
+    lab = oklab(cols) * 100
+    out = []
+    step = max(1, 2_000_000 // max(1, len(cols)))
+    for i0 in range(0, len(cols), step):
+        d = np.linalg.norm(lab[i0:i0 + step, None] - lab[None], axis=-1)
+        i, j = np.nonzero(d < delta)
+        keep = j > i + i0
+        out.append(np.stack([i[keep] + i0, j[keep]], axis=1))
+    return np.concatenate(out) if out else np.zeros((0, 2), dtype=int)
+
+
 def check_colors(img: np.ndarray) -> list[dict]:
     keys = _keys(img)
     counts = Counter(int(k) for k in keys[keys != -1])
@@ -593,17 +676,37 @@ def check_colors(img: np.ndarray) -> list[dict]:
             f"{n} colours for a sprite {height} px tall; around {budget['max_colors']} is a typical ceiling "
             f"({budget['steps_per_ramp']} shades per ramp). Merge near-identical shades.", []))
     cols = list(counts)
-    dupes = []
-    for i in range(len(cols)):
-        for j in range(i + 1, len(cols)):
-            if delta_e(_rgb(cols[i]), _rgb(cols[j])) < 3.0:
-                dupes.append((cols[i], cols[j]))
-    if dupes:
+    # shortcut: no pair search above MAX_PAIR_COLORS colours (that is noise, and color_count says so).
+    pairs = near_duplicate_pairs(np.array([_rgb(k) for k in cols])) if 1 < n <= MAX_PAIR_COLORS else []
+    if len(pairs):
+        dupes = [(cols[i], cols[j]) for i, j in pairs]
         desc = ", ".join(f"{rgb_to_hex(_rgb(a))}~{rgb_to_hex(_rgb(b))}" for a, b in dupes[:8])
-        minor = {a if counts[a] < counts[b] else b for a, b in dupes}
-        px = [(x, y) for y, x in zip(*np.nonzero(np.isin(keys, list(minor))))]
-        issues.append(_issue("near_duplicates", "warning",
-            f"{len(dupes)} pair(s) of colours are nearly indistinguishable ({desc}). Merge each pair.", px))
+        minor = list({c for a, b in dupes for c in ((a,) if counts[a] < counts[b] else (b,) if counts[b] < counts[a] else (a, b))})
+        # A near-duplicate is a mistake where it speckles its twin: a region of a
+        # few pixels touching the other colour. Larger regions are ramp steps
+        # chosen on purpose (hand-finished art has many close shades).
+        from .structure import _label
+        k = np.where(np.isin(keys, minor), keys, -1)
+        lab = _label(k != -1, conn8=False, link=lambda dx, dy: k == _nb(k, dx, dy, -2))
+        size = np.bincount(lab[lab >= 0], minlength=lab.size)[np.maximum(lab, 0)]
+        ids = np.where(keys != -1, np.searchsorted(np.unique(keys[keys != -1]), keys), -1)   # colour index per pixel, -1 for air
+        ncol = len(cols)
+        order = {c: i for i, c in enumerate(sorted(cols))}
+        codes = np.array([order[a] * ncol + order[b] for a, b in dupes] + [order[b] * ncol + order[a] for a, b in dupes])
+        twin = np.zeros(keys.shape, dtype=bool)
+        for dx, dy in _N8:
+            nb = _nb(ids, dx, dy, -1)
+            twin |= (nb >= 0) & (keys != -1) & np.isin(ids * ncol + nb, codes)
+        speck = (k != -1) & (size <= SPECK_SIZE) & twin
+        msg = f"{len(dupes)} pair(s) of colours are nearly indistinguishable ({desc})."
+        if speck.any():
+            issues.append(_issue("near_duplicates", "warning", msg + " Specks of one touch the other; merge each pair.",
+                                 [(x, y) for y, x in zip(*np.nonzero(speck))]))
+        rest = (k != -1) & ~speck
+        if rest.any():
+            issues.append(_issue("near_duplicates", "info", msg + " In regions of 4+ px: fine as deliberate "
+                                 "ramp steps, merge them if they only add noise.",
+                                 [(x, y) for y, x in zip(*np.nonzero(rest))]))
     black = [k for k in cols if _rgb(k) == (0, 0, 0)]
     if black:
         share = counts[black[0]] / max(1, sum(counts.values()))
@@ -615,6 +718,48 @@ def check_colors(img: np.ndarray) -> list[dict]:
 
 
 # ------------------------------------------------------------- dither
+
+_DIAG = [(-1, -1), (1, -1), (-1, 1), (1, 1)]
+
+
+def _nb(a: np.ndarray, dx: int, dy: int, fill) -> np.ndarray:
+    """out[y, x] == a[y + dy, x + dx] (fill outside the canvas)."""
+    h, w = a.shape
+    out = np.full_like(a, fill)
+    out[max(0, -dy):h - max(0, dy), max(0, -dx):w - max(0, dx)] = a[max(0, dy):h - max(0, -dy), max(0, dx):w - max(0, -dx)]
+    return out
+
+
+def dither_regions(img: np.ndarray, min_size: int = 12) -> np.ndarray:
+    """Mask of checkerboard-dithered areas.
+
+    A dot is a pixel with >= 3 diagonal partners of its own colour whose
+    4-neighbours are (at least 3 of 4) one other opaque colour. Single
+    diagonal lines (2 partners) and scattered 2x2 checkers (1 partner) have
+    no such dot. The mask holds the dots, their partners and the pixels of
+    the second colour between them, kept only where they form a connected
+    area of >= min_size pixels.
+    """
+    from .structure import _label
+    keys = _keys(img)
+    partners = sum((_nb(keys, dx, dy, -2) == keys).astype(np.int8) for dx, dy in _DIAG)
+    orth = [_nb(keys, dx, dy, -2) for dx, dy in _N4]
+    other = np.full(keys.shape, -1, dtype=keys.dtype)   # the colour between the dots
+    for cand in orth[:2]:
+        votes = sum((o == cand).astype(np.int8) for o in orth)
+        other = np.where((other == -1) & (votes >= 3) & (cand >= 0) & (cand != keys), cand, other)
+    core = (keys != -1) & (partners >= 3) & (other != -1)
+    region = core.copy()
+    for dx, dy in _DIAG:
+        region |= _nb(core, dx, dy, False) & (keys == _nb(keys, dx, dy, -2))
+    for dx, dy in _N4:
+        region |= _nb(core, dx, dy, False) & (keys == _nb(other, dx, dy, -1))
+    if not region.any():
+        return region
+    lab = _label(region)
+    size = np.bincount(lab[lab >= 0])
+    return region & (size[np.maximum(lab, 0)] >= min_size)
+
 
 def check_dither(img: np.ndarray) -> list[dict]:
     keys = _keys(img)
@@ -852,7 +997,70 @@ def lint(img: np.ndarray, checks: list[str] | None = None,
         else:
             issues += CHECKS[n](img)
     issues.sort(key=lambda i: i["severity"] != "warning")
-    return issues
+    return [_on_sprite(img, i) for i in issues]
+
+
+def _on_sprite(img: np.ndarray, issue: dict) -> dict:
+    """Every reported coordinate is an opaque pixel: a transparent one (a gap in a line, a hole) is replaced by the nearest opaque pixel."""
+    px = np.array(issue["pixels"], dtype=int).reshape(-1, 2)
+    h, w = img.shape[:2]
+    inside = (px[:, 0] >= 0) & (px[:, 0] < w) & (px[:, 1] >= 0) & (px[:, 1] < h)
+    solid = np.zeros(len(px), bool)
+    solid[inside] = img[px[inside, 1], px[inside, 0], 3] > 0
+    if solid.all():
+        return issue
+    ys, xs = np.nonzero(img[..., 3] > 0)
+    if not len(ys):
+        return {**issue, "pixels": []}
+    fixed, seen = [], set()
+    for (x, y), ok in zip(px.tolist(), solid):
+        if not ok:
+            j = int(np.argmin((xs - x) ** 2 + (ys - y) ** 2))
+            x, y = int(xs[j]), int(ys[j])
+        if (x, y) not in seen:
+            seen.add((x, y))
+            fixed.append([x, y])
+    return {**issue, "pixels": fixed}
+
+
+def summarize(issues: list[dict]) -> list[dict]:
+    """The compact view: one entry per check, so a report stays small however many issues there are.
+
+    Each entry: check, severity (warning when any issue of the check is one), count (pixels), places (groups of
+    touching flagged pixels), example {x, y, pixels, box: {x, y, w, h}} (the biggest group; (x, y) is its flagged
+    pixel nearest the centre, so an opaque pixel of the sprite whenever the issue's pixels are) and advice
+    (the first sentence of the message).
+    """
+    out: dict[str, dict] = {}
+    for i in issues:
+        left = {(int(x), int(y)) for x, y in i["pixels"]}
+        groups = []
+        while left:
+            stack, group = [left.pop()], []
+            while stack:
+                p = stack.pop()
+                group.append(p)
+                for dx, dy in _N8:
+                    q = (p[0] + dx, p[1] + dy)
+                    if q in left:
+                        left.discard(q)
+                        stack.append(q)
+            groups.append(group)
+        e = out.setdefault(i["check"], {"check": i["check"], "severity": i["severity"], "count": 0, "places": 0,
+                                        "example": None, "advice": i["message"].split(". ")[0][:140].rstrip(" .")})
+        e["count"] += len(i["pixels"])
+        e["places"] += len(groups)
+        if i["severity"] == "warning":
+            e["severity"] = "warning"
+        if groups:
+            g = max(groups, key=lambda g: (len(g), tuple(-c for c in min(g))))
+            if e["example"] is None or len(g) > e["example"]["pixels"]:
+                xs, ys = [p[0] for p in g], [p[1] for p in g]
+                cx, cy = sum(xs) / len(g), sum(ys) / len(g)
+                x, y = min(g, key=lambda p: ((p[0] - cx) ** 2 + (p[1] - cy) ** 2, p))
+                e["example"] = {"x": x, "y": y, "pixels": len(g),
+                                "box": {"x": min(xs), "y": min(ys), "w": max(xs) - min(xs) + 1, "h": max(ys) - min(ys) + 1}}
+    return list(out.values())
 
 
 # ------------------------------------------------- palette analysis

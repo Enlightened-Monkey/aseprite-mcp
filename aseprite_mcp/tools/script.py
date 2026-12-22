@@ -1,5 +1,5 @@
 import os
-from ..core.commands import AsepriteCommand
+from ..core.commands import AsepriteCommand, missing
 from .. import mcp
 
 
@@ -31,7 +31,7 @@ async def run_lua_script(script: str, filename: str = "") -> str:
     if not script.strip():
         return "Script cannot be empty"
     if filename and not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     success, output = AsepriteCommand.execute_lua_script(script, filename or None)
     if success:

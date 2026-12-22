@@ -1,6 +1,6 @@
 import os
 from typing import List
-from ..core.commands import AsepriteCommand, lua_escape, reject_traversal
+from ..core.commands import AsepriteCommand, lua_escape, reject_traversal, missing
 from ..core.lua import FIND_LAYER
 from .. import mcp
 
@@ -22,9 +22,9 @@ async def copy_layers_between_sprites(
         create_missing_frames: Add frames to target if needed
     """
     if not os.path.exists(source_filename):
-        return f"File {source_filename} not found"
+        return missing(source_filename)
     if not os.path.exists(target_filename):
-        return f"File {target_filename} not found"
+        return missing(target_filename)
     if not layer_names:
         return "Layer names list cannot be empty"
     err = reject_traversal(source_filename) or reject_traversal(target_filename)
@@ -49,7 +49,9 @@ async def copy_layers_between_sprites(
     local missing = {{}}
     local valid = {{}}
     for _, name in ipairs(names) do
-        if find_layer(src, name) then
+        local found, why = find_layer(src, name)
+        if why then print("ERROR:" .. why) return end
+        if found then
             table.insert(valid, name)
         else
             table.insert(missing, name)
@@ -68,11 +70,8 @@ async def copy_layers_between_sprites(
 
         for _, name in ipairs(valid) do
             local src_layer = find_layer(src, name)
-            local dst_layer = find_layer(dst, name)
-            if not dst_layer then
-                dst_layer = dst:newLayer()
-                dst_layer.name = name
-            end
+            local dst_layer, why = layer_for(dst, name)
+            if not dst_layer then error(why, 0) end
             if {replace_flag} then
                 for i = 1, #dst.frames do
                     local cel = dst_layer:cel(dst.frames[i])
@@ -108,11 +107,11 @@ async def copy_layers_between_sprites(
     success, output = AsepriteCommand.execute_lua_script_checked(script)
     if not success:
         return f"Failed to copy layers: {output}"
-    missing = next(
+    skipped = next(
         (line[len("MISSING:"):] for line in output.splitlines() if line.startswith("MISSING:")),
         None,
     )
     msg = f"Layers copied from {source_filename} to {target_filename}"
-    if missing:
-        msg += f" (skipped missing layers: {missing})"
+    if skipped:
+        msg += f" (skipped missing layers: {skipped})"
     return msg

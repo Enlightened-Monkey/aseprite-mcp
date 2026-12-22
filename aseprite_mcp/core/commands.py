@@ -1,6 +1,12 @@
+import atexit
+import contextvars
+import os
+import re
+import signal
+import shutil
 import subprocess
 import tempfile
-import os
+
 import dotenv
 
 _ENV_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".env"))
@@ -16,6 +22,14 @@ def lua_escape(s: str) -> str:
          .replace("\r", "\\r")
          .replace("\0", "\\0")
     )
+
+
+def missing(path: str, what: str = "File") -> str:
+    """"File x not found"; a relative path also names the absolute path tried and the server's folder."""
+    msg = f"{what} {path} not found"
+    if not os.path.isabs(path):
+        msg += f" (tried {os.path.abspath(path)}; the server runs in {os.getcwd()}; use an absolute path)"
+    return msg
 
 
 def reject_traversal(path: str) -> str | None:
@@ -36,6 +50,82 @@ def reject_traversal(path: str) -> str | None:
     return None
 
 
+_user_folder: str | None = None
+
+
+def aseprite_env() -> dict[str, str]:
+    """Environment for a batch run, with a private Aseprite user folder.
+
+    Batch runs must not share ~/.config/aseprite with each other or with the
+    user's open Aseprite window: they would load every installed extension
+    (whose start-up scripts may delete files) and overwrite each other's
+    session data. Set ASEPRITE_USER_FOLDER yourself to use a fixed folder.
+    """
+    global _user_folder
+    env = os.environ.copy()
+    if env.get("ASEPRITE_USER_FOLDER"):
+        return env
+    if _user_folder is None or not os.path.isdir(_user_folder):
+        _user_folder = tempfile.mkdtemp(prefix="aseprite-mcp-")
+        atexit.register(shutil.rmtree, _user_folder, ignore_errors=True)
+        _clean_up_on_signals()
+    env["ASEPRITE_USER_FOLDER"] = _user_folder
+    return env
+
+
+def _clean_up_on_signals() -> None:
+    """atexit does not run on SIGTERM (how a client stops the server): remove the folder first."""
+    def handler(signum, frame):
+        shutil.rmtree(_user_folder, ignore_errors=True)
+        previous = previous_handlers[signum]
+        if callable(previous):
+            return previous(signum, frame)
+        signal.signal(signum, signal.SIG_DFL)   # default action: the process ends by this signal
+        os.kill(os.getpid(), signum)
+
+    previous_handlers = {}
+    for name in ("SIGTERM", "SIGINT"):
+        sig = getattr(signal, name)
+        try:
+            previous = signal.signal(sig, handler)
+        except ValueError:      # not the main thread: only atexit
+            return
+        previous_handlers[sig] = previous
+        if previous == signal.SIG_IGN:      # a background job started with SIGINT ignored stays so
+            signal.signal(sig, previous)
+
+
+# Aseprite prints these and still exits 0 when a save does not happen.
+_SAVE_FAILED = re.compile(r"Error saving \"(?P<a>.+?)\" file, it's read-only"
+                          r"|Cannot save file (?P<b>.+?) in the given location")
+
+
+def failed_save(output: str) -> str | None:
+    """"cannot write <file>: read-only file or folder" when Aseprite's output reports a save that did not happen."""
+    m = _SAVE_FAILED.search(output)
+    return m and f"cannot write {m['a'] or m['b']}: read-only file or folder"
+
+
+# The server's call layer sets a list here; a script's "NOTE:<text>" lines go into it and are
+# appended to the tool's reply (direct Python calls have no list: the notes are dropped).
+call_notes: contextvars.ContextVar[list | None] = contextvars.ContextVar("call_notes", default=None)
+
+
+def _take_notes(output: str) -> str:
+    """Remove the NOTE: lines from a script's output and file them under the running call."""
+    if "NOTE:" not in output:
+        return output
+    notes = call_notes.get()
+    keep = []
+    for line in output.splitlines(keepends=True):
+        if line.startswith("NOTE:"):
+            if notes is not None and line[5:].strip() not in notes:
+                notes.append(line[5:].strip())
+        else:
+            keep.append(line)
+    return "".join(keep)
+
+
 class AsepriteCommand:
     """Helper class for running Aseprite commands."""
     
@@ -51,10 +141,13 @@ class AsepriteCommand:
         """
         try:
             cmd = [os.getenv('ASEPRITE_PATH', 'aseprite')] + args
-            result = subprocess.run(cmd, check=True, capture_output=True, text=True)
-            return True, result.stdout
+            result = subprocess.run(cmd, check=True, capture_output=True, text=True, env=aseprite_env())
+            why = failed_save(result.stdout + result.stderr)
+            return (False, why) if why else (True, _take_notes(result.stdout))
         except subprocess.CalledProcessError as e:
-            return False, e.stderr
+            # a Lua error() exits non-zero and is printed on stdout as "<script>.lua:<line>: <message>"
+            lua = re.search(r"\.lua:\d+: (.+)", e.stdout or "")
+            return False, e.stderr or (lua.group(1).strip() if lua else e.stdout)
     
     @staticmethod
     def execute_lua_script(script_content, filename=None):

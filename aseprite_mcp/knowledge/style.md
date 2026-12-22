@@ -34,17 +34,15 @@
 - **Detail density:** match the pixel size of details. Never add features smaller or finer than the existing ones (mixels in spirit).
 
 ## Clean-up of a user's sprite
-`cleanup_sprite` runs the rule-based fixes in this order:
+`cleanup_sprite` runs these steps in this order:
 1. Soft alpha edges become fully opaque or fully clear.
 2. The pixel grid is recovered, including non-integer upscales, blur and JPEG.
 3. Near-identical colours merge. A far-too-large palette from blur or resampling is reduced to the size budget; a clean sprite keeps its palette.
-4. Floating pixels are removed.
-5. Low-contrast specks are recoloured. Distinct single pixels (eyes, shines) are kept for review.
-6. Gaps in a single-colour outline are closed.
-7. Pixel-perfect pass on lines.
-8. Line staircases get an even rhythm, keeping their end points.
-9. Bands that copy a staircase are shortened to about half a step.
-10. Light pixels outside the outline are removed, unless the outline is selective.
+4. Floating pixels (islands) and the fringe outside the outline (halo) are removed; the halo step is skipped for a selective outline.
+5. Gaps in a dark outline are closed.
+6. Only with `keep_details=false`: low-contrast specks, 1-px spurs and pinholes, L-corner doubles, line staircases and 2-px parts of a 1-px contour.
+
+Steps 4-6 apply the fixes the analysis proposes. The default pass takes only the sure ones (confidence 0.8 and up) and leaves inner line art (mouths, eyes) alone; `keep_details=false` also takes the likely ones (0.75 and up).
 
 Dithered areas are never touched by the pixel-level fixes. It recognises the style first so deliberate traits stay, then lists the remaining issues. Pillow shading, remaining jaggies on curves and readability problems need an artist's judgement: fix them by hand, guided by `lint_pixel_art` and `readability_preview`.
 

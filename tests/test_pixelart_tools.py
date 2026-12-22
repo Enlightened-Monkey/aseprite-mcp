@@ -66,4 +66,4 @@ def test_guide():
 
 
 def test_missing_file():
-    assert run(pixelart.lint_pixel_art("/tmp/ase-pytest/none.aseprite")).startswith("Failed")
+    assert run(pixelart.lint_pixel_art(f"{BASE}/none.aseprite")).startswith("Failed")

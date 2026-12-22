@@ -70,5 +70,24 @@ Default frame counts and timings are in the `animation` topic.
 2. If it is rough, resized or noisy, run `cleanup_sprite`.
 3. Edit using only its palette and rules (`style` topic), then `lint_pixel_art(respect_style=true)`.
 
+## Finishing a rough sprite (AI-made, resized or hand-sketched)
+Rough art needs a different loop from drawing from scratch: measure, remove damage, fix colour, then finish by hand. Make each step on a new layer so you can step back.
+
+| You want to know or do | Use |
+|---|---|
+| What is wrong compared with a sprite that is already finished | `compare_to_reference` (score, ranked differences with boxes and advice) |
+| Which parts a sprite has, to work on one at a time | `list_elements` (`silhouette`, `regions`, `boxes`, `points`) |
+| Quick, safe automatic tidy of obvious damage | `cleanup_sprite` (sure fixes only by default) |
+| To judge each candidate fix yourself | `propose_fixes`, look at the sheet, then `apply_fixes` with the ids you trust |
+| Colours that do not follow one ramp per material | `match_to_reference` (dry run first, correct the pairing with `mapping`) |
+| To read, inspect or redraw a small area exactly | `view_region`, `read_pixel_map` / `write_pixel_map` |
+| One colour swapped in one area, or an outline closed with a few lines | `replace_colors_in_region`, `paint_many` |
+| A document with many, duplicated or badly named layers | `layer_report`, then `organize_layers` (dry run first) and `split_layer`; address layers by index path (`#12/3`) when names repeat |
+| To check the result | `compare_to_reference` again, `readability_preview`, `lint_pixel_art` |
+
+Order that works: layers in order, then `compare_to_reference`, then damage (`propose_fixes` / `apply_fixes`), then colour (`match_to_reference`), then hand edits, then compare again. Colour before damage is wasteful: specks and stray tones can skew the ramps that colour matching measures. Hand edits go last, because the automatic steps would overwrite them.
+
+Finished means: a closed dark outline around the whole silhouette, no edge cut off by a straight line, one ramp per material, broad calm colour areas, and no stray pixels. The `cleanup` topic describes each point.
+
 ## Tools in this MCP
-`analyze_structure`, `extract_lineart`, `recolor_lineart`, `analyze_style`, `cleanup_sprite`, `draw_clean_line`, `draw_smooth_curve`, `outline_sprite`, `antialias_lines`, `dither_fill`, `gradient_map`, `reduce_colors`, `create_canvas`, `add_layer`, `set_layer_opacity`, `set_layer_visibility`, `generate_color_ramp`, `analyze_palette`, `set_palette`, `draw_path`, `draw_line`, `draw_pixels`, `fill_area`, `outline_cel`, `suggest_outline_color`, `shade_color`, `replace_color`, `quantize_to_palette`, `lint_pixel_art`, `readability_preview`, `export_frame`, `copy_frame`, `move_region`, `set_frame_duration`, `set_tag`, `audit_animation`, `compare_frames`, `render_onion_skin`, `animation_workflow_guide`, `pixel_art_guide`.
+`analyze_structure`, `extract_lineart`, `recolor_lineart`, `analyze_style`, `cleanup_sprite`, `draw_clean_line`, `draw_smooth_curve`, `outline_sprite`, `antialias_lines`, `dither_fill`, `gradient_map`, `reduce_colors`, `create_canvas`, `add_layer`, `set_layer_opacity`, `set_layer_visibility`, `generate_color_ramp`, `analyze_palette`, `set_palette`, `draw_path`, `draw_line`, `draw_pixels`, `fill_area`, `outline_cel`, `suggest_outline_color`, `shade_color`, `replace_color`, `quantize_to_palette`, `lint_pixel_art`, `readability_preview`, `export_frame`, `copy_frame`, `move_region`, `set_frame_duration`, `set_tag`, `audit_animation`, `compare_frames`, `render_onion_skin`, `animation_workflow_guide`, `pixel_art_guide`, `compare_to_reference`, `match_to_reference`, `list_elements`, `propose_fixes`, `apply_fixes`, `read_pixel_map`, `write_pixel_map`, `view_region`, `replace_colors_in_region`, `paint_many`, `layer_report`, `organize_layers`, `split_layer`.

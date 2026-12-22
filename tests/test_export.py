@@ -4,7 +4,7 @@ import struct
 
 from conftest import BASE, ok, run
 
-from aseprite_mcp.tools import animation, export
+from aseprite_mcp.tools import animation, export, pixel_read
 
 
 def png_size(path):
@@ -47,4 +47,16 @@ def test_export_tag_gif(sprite):
 
 
 def test_import_image_as_layer(sprite):
-    ok(run(export.import_image_as_layer(sprite, f"{BASE}/frame1.png", "ref", 1, 0, 0)))
+    image = f"{BASE}/import_1x.png"
+    ok(run(export.export_frame(sprite, 1, image, 1)))
+    before = ok(run(pixel_read.get_composite_pixel(sprite, 10, 10)))
+    ok(run(export.import_image_as_layer(sprite, image, "ref", 1, 0, 0)))
+    assert "#D04648" in ok(run(pixel_read.get_pixel_color(sprite, 10, 10, "ref"))).upper() and "D04648" in before.upper()
+
+
+def test_import_that_misses_the_canvas_is_refused(sprite):
+    image = f"{BASE}/import_miss.png"
+    ok(run(export.export_frame(sprite, 1, image, 8)))       # the art starts at 64, 64: outside a 32 x 32 canvas
+    result = run(export.import_image_as_layer(sprite, image, "missed", 1, 0, 0))
+    assert result.startswith("Failed") and "nothing landed on the canvas" in result
+    assert "missed" not in str(run(animation.get_sprite_info(sprite)))

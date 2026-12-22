@@ -1,18 +1,21 @@
 """Projection tools: isometric floors and boxes, oblique and top-down blocks,
 projection lines, texture-to-face skewing, guide grids and line checks."""
 import json
+import os
 
 import numpy as np
 
 from .. import mcp
 from ..core import pixels
+from ..core.commands import missing
 from ..pixelart import projection as P
 from ..pixelart.color import hex_to_rgb, shade
 
 
 def _layer(filename: str, layer: str, frame: int) -> np.ndarray:
-    if layer not in pixels.list_layers(filename):
-        pixels.add_layer(filename, layer)
+    if not os.path.exists(filename):
+        raise ValueError(missing(filename))
+    pixels.ensure_layer(filename, layer)
     return pixels.read_image(filename, frame, layer)
 
 
@@ -182,8 +185,8 @@ async def skew_to_projection(
     left / right faces are narrowed to ~87% and sheared 2:1 so they lie on
     an iso wall; top is turned 45 degrees and halved in height (a 2:1
     diamond). The result is pasted with its top-left at (x, y) on
-    target_layer. Expect a short clean-up pass (cleanup_sprite steps
-    "corners,jaggies") for stray pixels.
+    target_layer. Expect a short clean-up pass (cleanup_sprite with
+    keep_details=false, steps "corners,jaggies") for stray pixels.
 
     Args:
         filename: Aseprite file to modify

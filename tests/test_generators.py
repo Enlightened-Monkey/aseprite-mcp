@@ -83,3 +83,28 @@ def test_reduce_colors_shared_across_frames(base_dir):
     assert res["colors_after"] == 2
     f1, f2 = pixels.read_image(path, 1, "art"), pixels.read_image(path, 2, "art")
     assert (f1 == f2).all()
+
+
+def test_create_when_missing_tools_reach_nested_and_namesake_layers(base_dir):
+    """A top-level layer wins over a nested namesake; an index path and a lone nested layer are reused, never re-created."""
+    path = _new(base_dir, "gen_groups")
+    ok(run(canvas.add_group(path, "GRP")))
+    ok(run(canvas.add_layer(path, "line", group="GRP")))
+    ok(run(canvas.add_layer(path, "solo", group="GRP")))
+    top_before = pixels.list_layers(path)
+    ok(run(generators.draw_clean_line(path, "solo", 1, 1, 9, 1, "#2A1B2E")))       # only nested: a bare name reuses top-level only
+    assert pixels.list_layers(path) == top_before + ["solo"]                       # so a new top-level layer is made
+    assert pixels.read_image(path, layer="GRP/solo")[1, 5, 3] == 0                 # the nested namesake is never touched
+    assert pixels.read_image(path, layer="solo")[1, 5, 3] == 255
+    ok(run(generators.draw_clean_line(path, "GRP/solo", 1, 7, 9, 7, "#2A1B2E")))   # a group path is exactly that layer
+    assert pixels.read_image(path, layer="GRP/solo")[7, 5, 3] == 255
+    top_before = pixels.list_layers(path)
+    ok(run(canvas.add_layer(path, "line")))                                        # now top-level 'line' + 'GRP/line'
+    ok(run(generators.draw_clean_line(path, "line", 1, 3, 9, 3, "#2A1B2E")))
+    assert pixels.read_image(path, layer="line")[3, 5, 3] == 255
+    assert pixels.read_image(path, layer="GRP/line")[3, 5, 3] == 0
+    ok(run(generators.draw_clean_line(path, "#2/1", 1, 5, 9, 5, "#2A1B2E")))       # an index path (GRP/line): no new layer
+    assert pixels.read_image(path, layer="GRP/line")[5, 5, 3] == 255
+    assert len(pixels.list_layers(path)) == len(top_before) + 1
+    res = run(generators.draw_clean_line(path, "#99", 1, 7, 9, 7, "#2A1B2E"))
+    assert res.startswith("Failed") and len(pixels.list_layers(path)) == len(top_before) + 1

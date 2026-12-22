@@ -111,11 +111,9 @@ async def extract_lineart(
     try:
         img = pixels.read_image(filename, frame_index, layer_name)
         lineart, rest, res = ST.split_lineart(img, include_aa)
-        if target_layer not in pixels.list_layers(filename):
-            pixels.add_layer(filename, target_layer)
-        pixels.write_image(filename, target_layer, frame_index, lineart)
+        pixels.write_image(filename, target_layer, frame_index, lineart, create=True)
         if remove_from_source:
-            pixels.write_image(filename, layer_name, frame_index, rest)
+            pixels.write_image(filename, layer_name, frame_index, rest, expect=img)
     except ValueError as e:
         return f"Failed to extract line art: {e}"
     return json.dumps({"line_pixels": int((lineart[..., 3] > 0).sum()), "target_layer": target_layer,
@@ -153,7 +151,7 @@ async def recolor_lineart(
         img = pixels.read_image(filename, frame_index, layer_name)
         out, changed = ST.recolor_lineart(img, mode, hex_to_rgb(color) if color else None, which)
         if changed:
-            pixels.write_image(filename, layer_name, frame_index, out)
+            pixels.write_image(filename, layer_name, frame_index, out, expect=img)
     except ValueError as e:
         return f"Failed to recolour line art: {e}"
     return json.dumps({"pixels_recoloured": changed, "mode": mode, "which": which})

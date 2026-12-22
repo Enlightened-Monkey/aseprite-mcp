@@ -50,3 +50,7 @@ train_materials/
 
 # Experiment outputs
 out/
+
+# Trained detector checkpoints
+*.pt
+*.pth

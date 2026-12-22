@@ -11,7 +11,7 @@ General value (upstream-able): nothing Chimera-specific here.
 import json
 import os
 
-from ..core.commands import AsepriteCommand, lua_escape
+from ..core.commands import AsepriteCommand, lua_escape, missing
 from ..core.native import build_native_command_script
 from .fx import _parse_hex_color
 from .. import mcp
@@ -60,7 +60,7 @@ async def outline_native(
         matrix: "circle" or "square"
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     rgb = _parse_hex_color(color)
     if not rgb:
         return "Invalid color (expected #RRGGBB)"
@@ -103,7 +103,7 @@ async def adjust_hsl_native(
         x, y, width, height: optional region (width>0 & height>0 to scope)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if not (-180 <= hue <= 180):
         return "hue must be -180..180"
     if not (-100 <= saturation <= 100) or not (-100 <= lightness <= 100):
@@ -141,7 +141,7 @@ async def adjust_brightness_contrast(
         x, y, width, height: optional region (width>0 & height>0 to scope)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if not (-100 <= brightness <= 100) or not (-100 <= contrast <= 100):
         return "brightness and contrast must be -100..100"
     cmd = (f'        app.command.BrightnessContrast{{ui=false, '
@@ -173,7 +173,7 @@ async def invert_colors(
         x, y, width, height: optional region (width>0 & height>0 to scope)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     cmd = "        app.command.InvertColor{ui=false}"
     script = build_native_command_script(cmd, layer_name, frame_index,
                                          _region(x, y, width, height))
@@ -205,7 +205,7 @@ async def apply_convolution(
         x, y, width, height: optional region (width>0 & height>0 to scope)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if matrix not in CONVOLUTION_MATRICES:
         return (f"Unknown matrix {matrix!r}; call list_convolution_matrices for "
                 f"the {len(CONVOLUTION_MATRICES)} valid names")
@@ -249,7 +249,7 @@ async def extract_palette(
         JSON {colors: [#RRGGBB, ...], count}
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if not (1 <= max_colors <= 256):
         return "max_colors must be 1..256"
     wa = "true" if with_alpha else "false"

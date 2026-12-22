@@ -1,12 +1,13 @@
 import json
 import os
-from ..core.commands import AsepriteCommand, lua_escape, reject_traversal
+from ..core.commands import AsepriteCommand, lua_escape, reject_traversal, missing
+from ..core.lua import FLATTEN_VISIBLE
 from .. import mcp
 
 # Render a frame of the (cloned, flattened) sprite into a canvas-sized
 # RGB image. Used by the analysis tools so layer offsets and trimmed
 # cels do not skew results.
-_FLATTEN_FRAME = """
+_FLATTEN_FRAME = FLATTEN_VISIBLE + """
 local function flatten_frame(clone, frame_idx, bg)
     local layer = clone.layers[#clone.layers]
     local img = Image(clone.width, clone.height, ColorMode.RGB)
@@ -54,7 +55,7 @@ async def render_onion_skin(
         ghost_opacity: Opacity of ghost frames, 0-255 (default 100)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if scale < 1 or scale > 64:
         return "scale must be between 1 and 64"
     if not (0 <= ghost_opacity <= 255):
@@ -77,7 +78,7 @@ async def render_onion_skin(
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
     local clone = Sprite(spr)
-    clone:flatten()
+    flatten_visible(clone)
 
     local white = app.pixelColor.rgba(255, 255, 255, 255)
     local comp = Image(clone.width, clone.height, ColorMode.RGB)
@@ -120,6 +121,8 @@ async def render_onion_skin(
     """
 
     success, output = AsepriteCommand.execute_lua_script_checked(script, filename)
+    if success and not os.path.exists(output_filename):
+        success, output = False, "Aseprite exited 0 but wrote no file"
     if success:
         return (
             f"Onion-skin render of frame {frame_index} "
@@ -146,7 +149,7 @@ async def compare_frames(filename: str, frame_a: int, frame_b: int) -> str:
         and the bounding box of the changed region.
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     script = f"""
     {_FLATTEN_FRAME}
@@ -160,7 +163,7 @@ async def compare_frames(filename: str, frame_a: int, frame_b: int) -> str:
     end
 
     local clone = Sprite(spr)
-    clone:flatten()
+    flatten_visible(clone)
 
     local img_a = flatten_frame(clone, a, nil)
     local img_b = flatten_frame(clone, b, nil)
@@ -243,7 +246,7 @@ async def get_color_stats(filename: str, frame_index: int = 1, top: int = 16) ->
         colors with usage counts.
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if top < 1:
         return "top must be >= 1"
 
@@ -256,7 +259,7 @@ async def get_color_stats(filename: str, frame_index: int = 1, top: int = 16) ->
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
     local clone = Sprite(spr)
-    clone:flatten()
+    flatten_visible(clone)
     local img = flatten_frame(clone, idx, nil)
 
     local counts = {{}}

@@ -18,6 +18,8 @@ coloured and shaded outlines are all found. Inside the sprite the strip's
 colour must also be a line colour (used mostly as thin strips), so a dark
 shading band is not mistaken for line art.
 """
+import copy
+import hashlib
 from collections import Counter
 
 import numpy as np
@@ -47,26 +49,47 @@ def _shifted(a: np.ndarray, dx: int, dy: int, fill) -> np.ndarray:
     return out
 
 
-def _components(mask: np.ndarray, conn8: bool = True) -> list[list[tuple[int, int]]]:
-    nbrs = _N8 if conn8 else _N4
-    seen = np.zeros_like(mask, dtype=bool)
+def _label(mask: np.ndarray, conn8: bool = True, link=None) -> np.ndarray:
+    """Connected-component labels of a mask (-1 outside it), numpy only.
+
+    Union-find over the neighbour pairs: hook the higher root onto the lower
+    one and compress, until no pair spans two roots. A label is the lowest
+    pixel index of its component. `link(dx, dy)` may return a bool array
+    saying which pixels may join their neighbour at (+dx, +dy).
+    """
     h, w = mask.shape
-    comps = []
-    for y, x in zip(*np.nonzero(mask)):
-        if seen[y, x]:
-            continue
-        stack, comp = [(y, x)], []
-        seen[y, x] = True
-        while stack:
-            cy, cx = stack.pop()
-            comp.append((cy, cx))
-            for dx, dy in nbrs:
-                ny, nx = cy + dy, cx + dx
-                if 0 <= ny < h and 0 <= nx < w and mask[ny, nx] and not seen[ny, nx]:
-                    seen[ny, nx] = True
-                    stack.append((ny, nx))
-        comps.append(comp)
-    return comps
+    idx = np.arange(h * w).reshape(h, w)
+    ea, eb = [], []
+    for dx, dy in (_DIRS if conn8 else _DIRS[:2]):
+        ok = mask & _shifted(mask, dx, dy, False)
+        if link is not None:
+            ok &= link(dx, dy)
+        ea.append(idx[ok])
+        eb.append(_shifted(idx, dx, dy, 0)[ok])
+    a, b = np.concatenate(ea), np.concatenate(eb)
+    parent = idx.ravel().copy()
+    while a.size:
+        ra, rb = parent[a], parent[b]
+        span = ra != rb
+        a, b, ra, rb = a[span], b[span], ra[span], rb[span]
+        np.minimum.at(parent, np.maximum(ra, rb), np.minimum(ra, rb))
+        while not (parent[parent] == parent).all():
+            parent = parent[parent]
+    return np.where(mask, parent.reshape(h, w), -1)
+
+
+def _components(mask: np.ndarray, conn8: bool = True) -> list[list[tuple[int, int]]]:
+    """Connected components of a mask as lists of (y, x), in scan order of their first pixel."""
+    lab = _label(mask, conn8)
+    ys, xs = np.nonzero(mask)
+    out: dict[int, list[tuple[int, int]]] = {}
+    for y, x, k in zip(ys.tolist(), xs.tolist(), lab[ys, xs].tolist()):
+        out.setdefault(k, []).append((y, x))
+    return list(out.values())
+
+
+def _count_by(lab: np.ndarray, n: int) -> np.ndarray:
+    return np.bincount(lab[lab >= 0], minlength=n)
 
 
 def line_candidates(img: np.ndarray, contrast: float = 0.1, edge_contrast: float = 0.05) -> np.ndarray:
@@ -110,122 +133,164 @@ def line_candidates(img: np.ndarray, contrast: float = 0.1, edge_contrast: float
     return cand & opaque
 
 
+RIM_CONTRAST = 0.12   # |dL| against the inside that makes a silhouette pixel a rim
+RIM_SHARE = 0.7       # ... along this share of the silhouette
+
+
+def rim_pixels(lum: np.ndarray, opaque: np.ndarray, near_air: np.ndarray) -> np.ndarray:
+    """Silhouette pixels that form a rim: lighter OR darker than the inside.
+
+    The test is relative and local: each silhouette pixel is compared with the
+    mean of its non-silhouette neighbours, and the rim counts only when
+    |dL| >= RIM_CONTRAST holds, with one sign, along >= RIM_SHARE of the
+    silhouette. So a
+    light rim on a dark sprite is an outline just as a dark one is on a light
+    sprite; a silhouette that merely continues its fill inward is not.
+    """
+    edge = opaque & near_air
+    inner = opaque & ~near_air
+    total = np.zeros(lum.shape)
+    n = np.zeros(lum.shape)
+    for dx, dy in _N8:
+        total += _shifted(np.where(inner, lum, 0.0), dx, dy, 0.0)
+        n += _shifted(inner, dx, dy, False)
+    d = lum - total / np.maximum(n, 1)
+    for sign in (1, -1):    # a rim is consistently lighter or consistently darker
+        rim = edge & (n > 0) & (sign * d >= RIM_CONTRAST)
+        if rim.sum() >= RIM_SHARE * max(1, edge.sum()):
+            return rim
+    return np.zeros_like(edge)
+
+
+_MEMO: dict = {}
+
+
 def analyze(img: np.ndarray, contrast: float = 0.1) -> dict:
     """Classify every opaque pixel by role and summarise the structure.
 
-    Returns {"roles": int array (index into ROLES), "summary": {...}}.
+    Returns {"roles": int array (index into ROLES), "lines", "outline"
+    (silhouette line pixels: the certain ones), "gaps", "summary": {...}}.
+    The last result is memoised by image content, so the many lint checks
+    that ask for it share one pass; arrays are read-only.
     """
+    sig = (img.shape, hashlib.blake2b(np.ascontiguousarray(img).tobytes(), digest_size=16).digest(), contrast)
+    if _MEMO.get("sig") != sig:
+        _MEMO.update(sig=sig, res=_analyze(img, contrast))
+    res = _MEMO["res"]
+    return {**res, "gaps": list(res["gaps"]), "summary": copy.deepcopy(res["summary"])}
+
+
+def _analyze(img: np.ndarray, contrast: float) -> dict:
     h, w = img.shape[:2]
     keys = L._keys(img)
     opaque = keys != -1
     lum = lightness(img[..., :3])
     roles = np.zeros((h, w), dtype=np.int8)
-
-    # --- line art: candidate strips that form elongated strokes
-    cand = line_candidates(img, contrast)
     pad = np.pad(keys, 1, mode="edge")  # the canvas border is not air
     near_air = np.zeros((h, w), dtype=bool)
     for dx, dy in _N4:
         near_air |= pad[1 + dy:1 + dy + h, 1 + dx:1 + dx + w] == -1
+
+    # --- line art: candidate strips (and a consistent rim) that form elongated strokes
+    cand = (line_candidates(img, contrast) | rim_pixels(lum, opaque, near_air)) & opaque
+    uniq, inv = np.unique(keys[opaque], return_inverse=True)
     # Inside the sprite a strip only counts as line art when its colour is a
     # line colour: one used mostly as thin strips across the sprite. A
     # shading colour that also fills areas makes thin bands that are shading.
-    colour_total = Counter(int(k) for k in keys[opaque])
-    colour_strips = Counter(int(k) for k in keys[cand])
-    line_keys = [k for k, n in colour_strips.items() if n >= 0.6 * colour_total[k]]
-    cand &= near_air | np.isin(keys, line_keys)
-    lines = np.zeros_like(cand)
-    for comp in _components(cand):
-        ys = [p[0] for p in comp]
-        xs = [p[1] for p in comp]
-        if len(comp) >= 4 and max(max(ys) - min(ys), max(xs) - min(xs)) >= 3:
-            for y, x in comp:
-                lines[y, x] = True
-    roles[lines & near_air] = ROLES.index("outline")
-    roles[lines & ~near_air] = ROLES.index("inner_line")
+    total = np.bincount(inv, minlength=len(uniq))
+    strips = np.bincount(inv[cand[opaque]], minlength=len(uniq))
+    cand &= near_air | np.isin(keys, uniq[strips >= 0.6 * total])
+    lab = _label(cand)
+    ys, xs = np.nonzero(cand)
+    ls = lab[ys, xs]
+    n = h * w
+    size = _count_by(lab, n)
+    ext = np.zeros(n, dtype=np.int64)
+    for c in (ys, xs):
+        lo, hi = np.full(n, 10**6), np.full(n, -1)
+        np.minimum.at(lo, ls, c)
+        np.maximum.at(hi, ls, c)
+        ext = np.maximum(ext, hi - lo)
+    good = (size >= 4) & (ext >= 3)
+    lines = (lab >= 0) & good[np.maximum(lab, 0)]
+    # A line pixel touching air only diagonally (a staircase corner) is still the silhouette.
+    touches_air = near_air.copy()
+    for dx, dy in _DIRS[2:]:
+        touches_air |= (pad[1 + dy:1 + dy + h, 1 + dx:1 + dx + w] == -1) | (pad[1 - dy:1 - dy + h, 1 - dx:1 - dx + w] == -1)
+    roles[lines & touches_air] = ROLES.index("outline")
+    roles[lines & ~touches_air] = ROLES.index("inner_line")
 
-    # --- dither (checkerboard) outside the lines
-    a, b = keys[:-1, :-1], keys[:-1, 1:]
-    c, d = keys[1:, :-1], keys[1:, 1:]
-    chk = (a == d) & (b == c) & (a != b) & (a != -1) & (b != -1)
-    dither = np.zeros((h, w), dtype=bool)
-    for oy in (0, 1):
-        for ox in (0, 1):
-            dither[oy:oy + chk.shape[0], ox:ox + chk.shape[1]] |= chk
-    dither &= ~lines
+    # --- dither: connected checker areas outside the lines
+    dither = L.dither_regions(img) & ~lines
     roles[dither] = ROLES.index("dither")
 
     # --- anti-aliasing: short runs next to a line, between the line and the fill
-    line_l = np.where(lines, lum, np.nan)
-    for y, x in zip(*np.nonzero(opaque & ~lines & ~dither)):
-        k = keys[y, x]
-        same = sum(1 for dx, dy in _N4 if pad[1 + y + dy, 1 + x + dx] == k)
-        if same > 1:
-            continue
-        nl = [line_l[y + dy, x + dx] for dx, dy in _N8
-              if 0 <= y + dy < h and 0 <= x + dx < w and lines[y + dy, x + dx]]
-        if not nl:
-            continue
-        fills = [lum[y + dy, x + dx] for dx, dy in _N8
-                 if 0 <= y + dy < h and 0 <= x + dx < w and opaque[y + dy, x + dx]
-                 and not lines[y + dy, x + dx] and keys[y + dy, x + dx] != k]
-        if fills and min(nl) + 0.03 < lum[y, x] < max(fills) - 0.03:
-            roles[y, x] = ROLES.index("aa")
+    same = np.zeros((h, w), dtype=np.int8)
+    near_line = np.full((h, w), np.inf)   # lightness of the darkest 8-neighbour line pixel
+    fill_max = np.full((h, w), -np.inf)   # lightest 8-neighbour fill pixel of another colour
+    fill = opaque & ~lines
+    line_l = np.where(lines, lum, np.inf)
+    fill_l = np.where(fill, lum, -np.inf)
+    for dx, dy in _N8:
+        near_line = np.minimum(near_line, _shifted(line_l, dx, dy, np.inf))
+        fill_max = np.maximum(fill_max, np.where(_shifted(keys, dx, dy, -1) != keys, _shifted(fill_l, dx, dy, -np.inf), -np.inf))
+    for dx, dy in _N4:
+        same += pad[1 + dy:1 + dy + h, 1 + dx:1 + dx + w] == keys
+    aa = fill & ~dither & (same <= 1) & np.isfinite(near_line) & np.isfinite(fill_max) \
+        & (near_line + 0.03 < lum) & (lum < fill_max - 0.03)
+    roles[aa] = ROLES.index("aa")
 
     # --- parts: same-hue regions separated by lines; base / shadow / highlight
     rest = opaque & (roles == 0)
-    hsv = {}
+    hue = np.zeros((h, w))
+    grey = np.zeros((h, w), dtype=bool)
+    rk, rinv = np.unique(keys[rest], return_inverse=True)
+    hsv = np.array([rgb_to_hsv(L._rgb(int(k))) for k in rk]).reshape(-1, 3)
+    hue[rest] = hsv[rinv, 0]
+    grey[rest] = ((hsv[:, 1] < 12) | (hsv[:, 2] < 12))[rinv]
 
-    def family(k):
-        if k not in hsv:
-            hh, ss, vv = rgb_to_hsv(L._rgb(int(k)))
-            hsv[k] = (hh, ss < 12 or vv < 12)
-        return hsv[k]
+    def link(dx, dy):
+        g, hn = _shifted(grey, dx, dy, False), _shifted(hue, dx, dy, 0.0)
+        d = (hn - hue + 180) % 360 - 180
+        return (g == grey) & (grey | (np.abs(d) <= 25)) & _shifted(rest, dx, dy, False)
 
-    parts = []
-    seen = np.zeros((h, w), dtype=bool)
-    for y, x in zip(*np.nonzero(rest)):
-        if seen[y, x]:
-            continue
-        h0, grey0 = family(keys[y, x])
-        stack, comp = [(y, x)], []
-        seen[y, x] = True
-        while stack:
-            cy, cx = stack.pop()
-            comp.append((cy, cx))
-            for dx, dy in _N4:
-                ny, nx = cy + dy, cx + dx
-                if 0 <= ny < h and 0 <= nx < w and rest[ny, nx] and not seen[ny, nx]:
-                    hh, grey = family(keys[ny, nx])
-                    if grey == grey0 and (grey or abs(hue_delta(h0, hh)) <= 35):
-                        seen[ny, nx] = True
-                        stack.append((ny, nx))
-        parts.append(comp)
-
+    plab = _label(rest, conn8=False, link=link)
+    psize = _count_by(plab, n)
+    tiny = rest & (psize[np.maximum(plab, 0)] <= 2)
+    roles[tiny] = ROLES.index("detail")
+    parts = rest & ~tiny
     part_info = []
-    for comp in parts:
-        if len(comp) <= 2:
-            for y, x in comp:
-                roles[y, x] = ROLES.index("detail")
-            continue
-        counts = Counter(int(keys[y, x]) for y, x in comp)
-        base = counts.most_common(1)[0][0]
-        base_l = float(lightness(L._rgb(base)))
-        for y, x in comp:
-            k = int(keys[y, x])
-            if k == base:
-                roles[y, x] = ROLES.index("base")
-            elif float(lum[y, x]) < base_l - 0.02:
-                roles[y, x] = ROLES.index("shadow")
-            elif float(lum[y, x]) > base_l + 0.02:
-                roles[y, x] = ROLES.index("highlight")
-            else:
-                roles[y, x] = ROLES.index("base")
-        ys = [p[0] for p in comp]
-        xs = [p[1] for p in comp]
-        part_info.append({"base": L.rgb_to_hex(L._rgb(base)), "pixels": len(comp), "tones": len(counts),
-                          "bbox": [int(min(xs)), int(min(ys)), int(max(xs) - min(xs) + 1),
-                                   int(max(ys) - min(ys) + 1)]})
+    if parts.any():
+        pk = np.unique(keys[parts])
+        kidx = np.searchsorted(pk, keys)
+        pairs, cnt = np.unique(plab[parts] * len(pk) + kidx[parts], return_counts=True)
+        owner, kk = pairs // len(pk), pairs % len(pk)
+        order = np.lexsort((-cnt, owner))           # per part: most common colour first
+        first = order[np.r_[True, owner[order][1:] != owner[order][:-1]]]
+        base_key = np.zeros(n, dtype=np.int64)
+        base_key[owner[first]] = pk[kk[first]]
+        tones = np.bincount(owner, minlength=n)
+        pk_l = lightness(np.array([L._rgb(int(k)) for k in pk]))
+        base_l = np.zeros(n)
+        base_l[owner[first]] = pk_l[kk[first]]
+        pl = np.maximum(plab, 0)
+        is_base = keys == base_key[pl]
+        roles[parts & (is_base | (np.abs(lum - base_l[pl]) <= 0.02))] = ROLES.index("base")
+        roles[parts & ~is_base & (lum < base_l[pl] - 0.02)] = ROLES.index("shadow")
+        roles[parts & ~is_base & (lum > base_l[pl] + 0.02)] = ROLES.index("highlight")
+        py, px = np.nonzero(parts)
+        pp = plab[py, px]
+        box = []
+        for c in (px, py):
+            lo, hi = np.full(n, 10**6), np.full(n, -1)
+            np.minimum.at(lo, pp, c)
+            np.maximum.at(hi, pp, c)
+            box += [lo, hi]
+        for p in owner[first]:
+            part_info.append({"base": L.rgb_to_hex(L._rgb(int(base_key[p]))), "pixels": int(psize[p]),
+                              "tones": int(tones[p]),
+                              "bbox": [int(box[0][p]), int(box[2][p]), int(box[1][p] - box[0][p] + 1),
+                                       int(box[3][p] - box[2][p] + 1)]})
     part_info.sort(key=lambda p: -p["pixels"])
 
     # --- summary
@@ -239,12 +304,12 @@ def analyze(img: np.ndarray, contrast: float = 0.1) -> dict:
     width1 = L._thin_ratio(lines) if line_px else 0.0
     gaps = [(int(x), int(y)) for y, x in zip(*np.nonzero(edge & ~outline_mask))] if coverage >= 0.6 else []
     counts = {r: int((roles == i).sum()) for i, r in enumerate(ROLES) if i}
-    total = max(1, int(opaque.sum()))
+    total_px = max(1, int(opaque.sum()))
     summary = {
         "has_outline": coverage >= 0.6,
         "outline_coverage": round(coverage, 2),
         "outline_gaps": len(gaps),
-        "inner_line_share": round(counts["inner_line"] / total, 3),
+        "inner_line_share": round(counts["inner_line"] / total_px, 3),
         "line_width": "1px" if width1 >= 0.85 else "mixed 1-2px" if width1 >= 0.5 else "2px+",
         "line_width_1px_share": round(width1, 2),
         "line_colors": [{"color": L.rgb_to_hex(L._rgb(k)), "pixels": n} for k, n in line_cols.most_common(6)],
@@ -252,7 +317,9 @@ def analyze(img: np.ndarray, contrast: float = 0.1) -> dict:
         "parts": part_info[:12],
         "part_count": len(part_info),
     }
-    return {"roles": roles, "lines": lines, "gaps": gaps, "summary": summary}
+    for a in (roles, lines, outline_mask):
+        a.flags.writeable = False
+    return {"roles": roles, "lines": lines, "outline": outline_mask, "gaps": gaps, "summary": summary}
 
 
 def role_mask(result: dict, *names: str) -> np.ndarray:

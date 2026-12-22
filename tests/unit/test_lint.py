@@ -1,3 +1,4 @@
+import json
 import numpy as np
 import pytest
 
@@ -202,6 +203,15 @@ def test_near_duplicates_and_black():
     assert checks(issues, "pure_black")
 
 
+def test_near_duplicate_next_to_air_does_not_touch_its_twin():
+    art = np.zeros((6, 4, 4), np.uint8)
+    art[0:2] = (20, 20, 20, 255)           # row 2 stays transparent
+    art[3:] = (200, 80, 80, 255)
+    art[3, 1] = (21, 20, 20, 255)          # one speck of the dark colour, separated from it by air
+    dup = [i for i in L.check_colors(art) if i["check"] == "near_duplicates"]
+    assert dup and all(i["severity"] == "info" for i in dup)
+
+
 def test_color_budget():
     art = np.zeros((16, 16, 4), np.uint8)
     for i in range(16):
@@ -316,3 +326,38 @@ ffffffffffffwwwbbbaa
 """)
     issues = L.check_banding(a)
     assert issues and all(i["severity"] == "info" for i in issues)
+
+
+# ---------------------------------------------------- summary and opaque coordinates
+
+def test_every_reported_coordinate_is_an_opaque_pixel():
+    art = img("""
+.........
+.#######.
+.#.....#.
+.#.....#.
+.#######.
+.........
+""")
+    art[2, 3] = (0, 0, 0, 0)
+    fake = {"check": "x", "severity": "info", "message": "m", "pixels": [[3, 2], [0, 0], [4, 4], [50, 50]]}
+    out = L._on_sprite(art, fake)
+    assert all(art[y, x, 3] > 0 for x, y in out["pixels"]) and len(out["pixels"]) >= 2
+    for i in L.lint(art):
+        assert all(art[y, x, 3] > 0 for x, y in i["pixels"])
+
+
+def test_summary_is_one_short_entry_per_check_with_an_example_box_and_one_line_of_advice():
+    px = [[x, y] for x in range(0, 40, 4) for y in (0, 1)] + [[x, 9] for x in range(30, 36)]
+    msg = "m. Second sentence that the summary leaves out."
+    issues = [{"check": "jaggies", "severity": "warning", "message": msg, "pixels": px},
+              {"check": "jaggies", "severity": "info", "message": "other", "pixels": [[1, 1]]},
+              {"check": "orphans", "severity": "info", "message": "o", "pixels": [[2, 2]]}]
+    s = L.summarize(issues)
+    assert [e["check"] for e in s] == ["jaggies", "orphans"]
+    jag = s[0]
+    assert jag["count"] == len(px) + 1 and jag["places"] == 12 and jag["severity"] == "warning" and jag["advice"] == "m"
+    assert jag["example"]["pixels"] == 6 and jag["example"]["box"] == {"x": 30, "y": 9, "w": 6, "h": 1}
+    assert [jag["example"]["x"], jag["example"]["y"]] in px
+    many = [{"check": f"c{k}", "severity": "warning", "message": "x" * 300, "pixels": px} for k in range(12)]
+    assert len(json.dumps(L.summarize(many))) < 4096

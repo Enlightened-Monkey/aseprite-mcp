@@ -1,10 +1,11 @@
 import json
 import os
 from typing import List
-from ..core.commands import AsepriteCommand, lua_escape
-from ..core.lua import FIND_LAYER
+from ..core.commands import AsepriteCommand, lua_escape, missing
+from ..core.lua import IMAGE_LAYERS
 from ..core.colors import parse_hex_color
 from .. import mcp
+from ._lua import FIND_LAYER
 
 # Well-known retro/pixel-art palettes.
 PALETTE_PRESETS = {
@@ -51,7 +52,7 @@ def _parse_hex_color(value: str) -> tuple[int, int, int] | None:
 async def get_palette(filename: str) -> str:
     """Get the active sprite palette as a JSON array of hex colors."""
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     script = """
     local spr = app.activeSprite
@@ -84,7 +85,7 @@ async def get_palette(filename: str) -> str:
 async def set_palette(filename: str, colors: List[str]) -> str:
     """Set the active sprite palette using a list of hex colors."""
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if not colors:
         return "Colors list cannot be empty"
 
@@ -137,7 +138,7 @@ async def remap_colors_in_cel_range(
         source_frame_index (int | None, optional): The source frame index to use for remapping. Defaults to None.
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if not mappings:
         return "Mappings list cannot be empty"
 
@@ -169,8 +170,9 @@ async def remap_colors_in_cel_range(
     end
 
     {FIND_LAYER}
-    local target = find_layer(spr, "{safe_layer_name}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer_name}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
+    if target.isGroup then print("ERROR:Layer is a group: " .. target.name) return end
 
     local source_frame = {source_idx}
     if source_frame == nil then
@@ -325,16 +327,18 @@ async def quantize_to_palette(
 
     Args:
         filename: Aseprite file to modify
-        layer_name: Layer to quantize (empty = all top-level layers)
+        layer_name: Layer to quantize (empty = every image layer, also hidden ones and those
+            inside groups; tilemap and reference layers are left alone)
         start_frame: First frame to process (default 1)
         end_frame: Last frame to process (default 0 = last frame)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     safe_layer = lua_escape(layer_name)
     script = f"""
     {FIND_LAYER}
+    {IMAGE_LAYERS}
     local spr = app.activeSprite
     if not spr then print("ERROR:No active sprite") return end
 
@@ -350,12 +354,12 @@ async def quantize_to_palette(
 
     local layers = {{}}
     if "{safe_layer}" ~= "" then
-        local target = find_layer(spr, "{safe_layer}")
-        if not target then print("ERROR:Layer not found") return end
+        local target, why = find_pixel_layer(spr, "{safe_layer}")
+        if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
         table.insert(layers, target)
     else
-        for _, layer in ipairs(spr.layers) do
-            if layer.isImage then table.insert(layers, layer) end
+        for _, layer in ipairs(image_layers(spr)) do
+            if layer.isImage and not layer.isTilemap and not layer.isReference then table.insert(layers, layer) end
         end
     end
 
@@ -432,7 +436,7 @@ async def set_color_mode(filename: str, mode: str) -> str:
         mode: "rgb", "grayscale", or "indexed"
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if mode.lower() not in ("rgb", "grayscale", "indexed"):
         return "mode must be 'rgb', 'grayscale', or 'indexed'"
 

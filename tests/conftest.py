@@ -21,7 +21,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "unit"))  # unit-test
 import aseprite_mcp.tools  # noqa: F401  (registers all tools)
 from aseprite_mcp.tools import canvas, drawing
 
-BASE = "/tmp/ase-pytest"
+# One folder per test process: parallel runs must not delete each other's files.
+BASE = os.environ.get("ASE_PYTEST_BASE") or f"/tmp/ase-pytest-{os.getpid()}"
 
 
 def run(coro):
@@ -41,7 +42,8 @@ def ok(result):
 def base_dir():
     shutil.rmtree(BASE, ignore_errors=True)
     os.makedirs(BASE, exist_ok=True)
-    return BASE
+    yield BASE
+    shutil.rmtree(BASE, ignore_errors=True)
 
 
 @pytest.fixture(scope="module")

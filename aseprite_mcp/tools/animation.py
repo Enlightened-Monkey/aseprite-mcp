@@ -1,8 +1,9 @@
 import os
 import json
-from ..core.commands import AsepriteCommand, lua_escape
-from ..core.lua import FIND_LAYER
+from ..core.commands import AsepriteCommand, lua_escape, missing
+from ..core.lua import COPY_CELS
 from .. import mcp
+from ._lua import FIND_LAYER
 
 @mcp.tool()
 async def add_frames(filename: str, count: int, duration_ms: int | None = None) -> str:
@@ -14,7 +15,7 @@ async def add_frames(filename: str, count: int, duration_ms: int | None = None) 
         duration_ms: Optional duration for each new frame in milliseconds
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     if count < 1:
         return "Count must be >= 1"
@@ -52,7 +53,7 @@ async def set_frame_duration_all(filename: str, duration_ms: int) -> str:
         duration_ms: Duration in milliseconds
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if duration_ms <= 0:
         return "Duration must be > 0"
 
@@ -85,7 +86,7 @@ async def set_layer_visibility(filename: str, layer_name: str, visible: bool = T
         visible: Whether the layer should be visible
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     safe_layer_name = lua_escape(layer_name)
     visible_flag = "true" if visible else "false"
@@ -94,8 +95,8 @@ async def set_layer_visibility(filename: str, layer_name: str, visible: bool = T
     if not spr then print("ERROR:No active sprite") return end
 
     {FIND_LAYER}
-    local target = find_layer(spr, "{safe_layer_name}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer_name}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
 
     app.transaction(function()
         target.isVisible = {visible_flag}
@@ -120,7 +121,7 @@ async def set_layer_opacity(filename: str, layer_name: str, opacity: int) -> str
         opacity: Opacity value 0-255
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if opacity < 0 or opacity > 255:
         return "Opacity must be between 0 and 255"
 
@@ -130,8 +131,8 @@ async def set_layer_opacity(filename: str, layer_name: str, opacity: int) -> str
     if not spr then print("ERROR:No active sprite") return end
 
     {FIND_LAYER}
-    local target = find_layer(spr, "{safe_layer_name}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer_name}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
 
     app.transaction(function()
         target.opacity = {opacity}
@@ -154,7 +155,7 @@ async def get_sprite_info(filename: str) -> str:
         filename: Name of the Aseprite file to inspect
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     # NOTE: batch mode discards Lua `return` values — output MUST go through print().
     script = """
@@ -222,11 +223,12 @@ async def duplicate_frame_range(filename: str, start_frame: int, end_frame: int,
         times: Number of times to append the range (default: 1)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if times < 1:
         return "Times must be >= 1"
 
     script = f"""
+    {COPY_CELS}
     local spr = app.activeSprite
     if not spr then print("ERROR:No active sprite") return end
 
@@ -243,15 +245,7 @@ async def duplicate_frame_range(filename: str, start_frame: int, end_frame: int,
             for fi = start_idx, end_idx do
                 app.activeFrame = spr.frames[#spr.frames]
                 local new_frame = spr:newFrame()
-                for _, layer in ipairs(spr.layers) do
-                    if not layer.isGroup then
-                        local cel = layer:cel(spr.frames[fi])
-                        if cel then
-                            local img = cel.image:clone()
-                            spr:newCel(layer, new_frame, img, cel.position)
-                        end
-                    end
-                end
+                copy_cels(spr, spr.frames[fi], new_frame, true)
             end
         end
     end)
@@ -287,7 +281,7 @@ async def set_cel_position(
         source_frame_index: Optional frame to copy the cel image from
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     safe_layer_name = lua_escape(layer_name)
     source_idx = "nil" if source_frame_index is None else str(source_frame_index)
@@ -298,8 +292,9 @@ async def set_cel_position(
     if not spr then print("ERROR:No active sprite") return end
 
     {FIND_LAYER}
-    local target_layer = find_layer(spr, "{safe_layer_name}")
-    if not target_layer then print("ERROR:Layer not found") return end
+    local target_layer, why = find_layer(spr, "{safe_layer_name}")
+    if not target_layer then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
+    if target_layer.isGroup then print("ERROR:Layer is a group: " .. target_layer.name) return end
 
     local idx = {frame_index}
     if idx < 1 or idx > #spr.frames then
@@ -367,7 +362,7 @@ async def tween_cel_positions(
         source_frame_index: Optional frame to copy the cel image from
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     safe_layer_name = lua_escape(layer_name)
     create_flag = "true" if create_missing_cels else "false"
@@ -378,8 +373,9 @@ async def tween_cel_positions(
     if not spr then print("ERROR:No active sprite") return end
 
     {FIND_LAYER}
-    local target_layer = find_layer(spr, "{safe_layer_name}")
-    if not target_layer then print("ERROR:Layer not found") return end
+    local target_layer, why = find_layer(spr, "{safe_layer_name}")
+    if not target_layer then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
+    if target_layer.isGroup then print("ERROR:Layer is a group: " .. target_layer.name) return end
 
     local start_idx = {start_frame}
     local end_idx = {end_frame}
@@ -447,7 +443,7 @@ async def offset_cel_positions(
         dy: Y delta in pixels
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     safe_layer_name = lua_escape(layer_name)
     script = f"""
@@ -455,8 +451,8 @@ async def offset_cel_positions(
     if not spr then print("ERROR:No active sprite") return end
 
     {FIND_LAYER}
-    local target_layer = find_layer(spr, "{safe_layer_name}")
-    if not target_layer then print("ERROR:Layer not found") return end
+    local target_layer, why = find_layer(spr, "{safe_layer_name}")
+    if not target_layer then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
 
     local start_idx = {start_frame}
     local end_idx = {end_frame}
@@ -502,7 +498,7 @@ async def create_cel(
         y: Y position in pixels
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     safe_layer_name = lua_escape(layer_name)
     script = f"""
@@ -513,8 +509,9 @@ async def create_cel(
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
     {FIND_LAYER}
-    local target = find_layer(spr, "{safe_layer_name}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_pixel_layer(spr, "{safe_layer_name}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
+    if target.isGroup then print("ERROR:Layer is a group: " .. target.name) return end
 
     app.transaction(function()
         local frame = spr.frames[idx]
@@ -537,7 +534,7 @@ async def create_cel(
 async def clear_cel(filename: str, layer_name: str, frame_index: int) -> str:
     """Delete a cel on a layer/frame."""
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     safe_layer_name = lua_escape(layer_name)
     script = f"""
@@ -548,8 +545,8 @@ async def clear_cel(filename: str, layer_name: str, frame_index: int) -> str:
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
     {FIND_LAYER}
-    local target = find_layer(spr, "{safe_layer_name}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer_name}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
 
     app.transaction(function()
         local frame = spr.frames[idx]
@@ -578,7 +575,7 @@ async def copy_cel(
 ) -> str:
     """Copy a cel from one frame to another."""
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     safe_layer_name = lua_escape(layer_name)
     replace_flag = "true" if replace else "false"
@@ -590,10 +587,12 @@ async def copy_cel(
     local dst_idx = {target_frame}
     if src_idx < 1 or src_idx > #spr.frames then print("ERROR:Source frame out of range") return end
     if dst_idx < 1 or dst_idx > #spr.frames then print("ERROR:Target frame out of range") return end
+    if src_idx == dst_idx then print("ERROR:Source and target frame are the same") return end
 
     {FIND_LAYER}
-    local target = find_layer(spr, "{safe_layer_name}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer_name}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
+    if target.isGroup then print("ERROR:Layer is a group: " .. target.name) return end
 
     app.transaction(function()
         local src = target:cel(spr.frames[src_idx])
@@ -616,7 +615,7 @@ async def copy_cel(
     success, output = AsepriteCommand.execute_lua_script_checked(script, filename)
     if success:
         return f"Cel copied on '{layer_name}' from frame {source_frame} to {target_frame} in {filename}"
-    return f"Failed to copy cel: {output}"
+    return f"Failed to copy cel: {output.strip() or 'Aseprite gave no reason (see the server log)'}"
 
 @mcp.tool()
 async def copy_frame(
@@ -625,14 +624,18 @@ async def copy_frame(
     target_frame: int | None = None,
     overwrite: bool = True
 ) -> str:
-    """Copy all cels from a source frame to a target frame (or append)."""
+    """Copy all cels, also those of layers inside groups, from a source frame to a target frame (or append).
+
+    overwrite: the target becomes the same as the source; False keeps the target's existing cels
+    """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     overwrite_flag = "true" if overwrite else "false"
     target_idx = "nil" if target_frame is None else str(target_frame)
 
     script = f"""
+    {COPY_CELS}
     local spr = app.activeSprite
     if not spr then print("ERROR:No active sprite") return end
 
@@ -640,31 +643,15 @@ async def copy_frame(
     if src_idx < 1 or src_idx > #spr.frames then print("ERROR:Source frame out of range") return end
 
     local dst_idx = {target_idx}
+    if dst_idx and (dst_idx < 1 or dst_idx > #spr.frames) then
+        print("ERROR:Frame " .. dst_idx .. " out of range (sprite has " .. #spr.frames .. " frame" .. (#spr.frames == 1 and "" or "s") .. ")") return
+    end
+    if dst_idx == src_idx then print("ERROR:Source and target frame are the same") return end
     app.transaction(function()
-        local dst_frame = nil
-        if dst_idx == nil then
-            dst_frame = spr:newFrame()
-        else
-            if dst_idx < 1 or dst_idx > #spr.frames then return end
-            dst_frame = spr.frames[dst_idx]
-            if {overwrite_flag} then
-                for _, layer in ipairs(spr.layers) do
-                    if not layer.isGroup then
-                        local cel = layer:cel(dst_frame)
-                        if cel then spr:deleteCel(cel) end
-                    end
-                end
-            end
-        end
-
-        for _, layer in ipairs(spr.layers) do
-            if not layer.isGroup then
-                local cel = layer:cel(spr.frames[src_idx])
-                if cel then
-                    local img = cel.image:clone()
-                    spr:newCel(layer, dst_frame, img, cel.position)
-                end
-            end
+        if dst_idx then
+            copy_cels(spr, spr.frames[src_idx], spr.frames[dst_idx], {overwrite_flag})
+        else  -- newFrame repeats the last frame: replace all of it
+            copy_cels(spr, spr.frames[src_idx], spr:newFrame(), true)
         end
     end)
 
@@ -694,14 +681,16 @@ async def propagate_frame_to_range(
         source_frame: Frame index to copy from (1-based)
         start_frame: Start frame index (1-based)
         end_frame: End frame index (1-based, inclusive)
-        overwrite: Whether to overwrite existing cels (default: True)
+        overwrite: The frames become the same as the source, so layers that are empty there are emptied
+            too (default: True); False keeps existing cels
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     overwrite_flag = "true" if overwrite else "false"
 
     script = f"""
+    {COPY_CELS}
     local spr = app.activeSprite
     if not spr then print("ERROR:No active sprite") return end
 
@@ -716,24 +705,7 @@ async def propagate_frame_to_range(
     app.transaction(function()
         for fi = start_idx, end_idx do
             if fi ~= src_idx then
-                local dst_frame = spr.frames[fi]
-                if {overwrite_flag} then
-                    for _, layer in ipairs(spr.layers) do
-                        if not layer.isGroup then
-                            local dst_cel = layer:cel(dst_frame)
-                            if dst_cel then spr:deleteCel(dst_cel) end
-                        end
-                    end
-                end
-                for _, layer in ipairs(spr.layers) do
-                    if not layer.isGroup then
-                        local src_cel = layer:cel(spr.frames[src_idx])
-                        if src_cel then
-                            local img = src_cel.image:clone()
-                            spr:newCel(layer, dst_frame, img, src_cel.position)
-                        end
-                    end
-                end
+                copy_cels(spr, spr.frames[src_idx], spr.frames[fi], {overwrite_flag})
             end
         end
     end)
@@ -763,7 +735,7 @@ async def set_tag(
     direction: forward | reverse | pingpong | pingpong_reverse
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     ani_dirs = {
         "forward": "AniDir.FORWARD",
@@ -817,7 +789,7 @@ async def set_onion_skin(
 ) -> str:
     """Configure onion skin settings for Aseprite."""
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if before < 0 or after < 0:
         return "Before/after must be >= 0"
     if opacity < 0 or opacity > 255:
@@ -848,7 +820,7 @@ async def propagate_cels(
         replace: Whether to overwrite existing cels (default: True)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if not layer_names:
         return "Layer names list cannot be empty"
 
@@ -871,7 +843,8 @@ async def propagate_cels(
     local name_list = {layers_lua}
     local targets = {{}}
     for _, name in ipairs(name_list) do
-        local m = find_layer(spr, name)
+        local m, why = find_layer(spr, name)
+        if why then print("ERROR:" .. why) return end
         if m then table.insert(targets, m) end
     end
     if #targets == 0 then print("ERROR:No layers found") return end
@@ -926,7 +899,7 @@ async def tween_cel_positions_eased(
 ) -> str:
     """Tween cel positions with easing across a frame range."""
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     easing = (easing or "smoothstep").lower().strip()
     if easing not in {"linear", "ease_in", "ease_out", "ease_in_out", "smoothstep"}:
@@ -941,8 +914,8 @@ async def tween_cel_positions_eased(
     if not spr then print("ERROR:No active sprite") return end
 
     {FIND_LAYER}
-    local target_layer = find_layer(spr, "{safe_layer_name}")
-    if not target_layer then print("ERROR:Layer not found") return end
+    local target_layer, why = find_layer(spr, "{safe_layer_name}")
+    if not target_layer then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
 
     local start_idx = {start_frame}
     local end_idx = {end_frame}
@@ -1022,7 +995,7 @@ async def oscillate_cel_positions(
 ) -> str:
     """Oscillate cel positions across a frame range using a sine wave."""
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     safe_layer_name = lua_escape(layer_name)
     create_flag = "true" if create_missing_cels else "false"
@@ -1033,8 +1006,8 @@ async def oscillate_cel_positions(
     if not spr then print("ERROR:No active sprite") return end
 
     {FIND_LAYER}
-    local target_layer = find_layer(spr, "{safe_layer_name}")
-    if not target_layer then print("ERROR:Layer not found") return end
+    local target_layer, why = find_layer(spr, "{safe_layer_name}")
+    if not target_layer then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
 
     local start_idx = {start_frame}
     local end_idx = {end_frame}
@@ -1107,7 +1080,7 @@ async def tween_cel_opacity_eased(
 ) -> str:
     """Tween cel opacity with easing across a frame range."""
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if start_opacity < 0 or start_opacity > 255 or end_opacity < 0 or end_opacity > 255:
         return "Opacity must be between 0 and 255"
 
@@ -1124,8 +1097,8 @@ async def tween_cel_opacity_eased(
     if not spr then print("ERROR:No active sprite") return end
 
     {FIND_LAYER}
-    local target_layer = find_layer(spr, "{safe_layer_name}")
-    if not target_layer then print("ERROR:Layer not found") return end
+    local target_layer, why = find_layer(spr, "{safe_layer_name}")
+    if not target_layer then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
 
     local start_idx = {start_frame}
     local end_idx = {end_frame}
@@ -1207,7 +1180,7 @@ async def tween_cel_scale_eased(
 ) -> str:
     """Tween cel scale with easing across a frame range."""
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if start_scale <= 0 or end_scale <= 0:
         return "Scale must be > 0"
 
@@ -1229,8 +1202,8 @@ async def tween_cel_scale_eased(
     if not spr then print("ERROR:No active sprite") return end
 
     {FIND_LAYER}
-    local target_layer = find_layer(spr, "{safe_layer_name}")
-    if not target_layer then print("ERROR:Layer not found") return end
+    local target_layer, why = find_pixel_layer(spr, "{safe_layer_name}")
+    if not target_layer then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
 
     local start_idx = {start_frame}
     local end_idx = {end_frame}
@@ -1325,7 +1298,7 @@ async def delete_frame(filename: str, frame_index: int) -> str:
         frame_index: Frame index starting at 1
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     script = f"""
     local spr = app.activeSprite
@@ -1358,7 +1331,7 @@ async def delete_tag(filename: str, name: str) -> str:
         name: Tag name to delete
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     safe_name = lua_escape(name)
     script = f"""
@@ -1401,7 +1374,7 @@ async def set_cel_opacity(
         opacity: Opacity 0 (transparent) to 255 (opaque)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if not (0 <= opacity <= 255):
         return "Opacity must be between 0 and 255"
 
@@ -1414,8 +1387,8 @@ async def set_cel_opacity(
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
     {FIND_LAYER}
-    local target = find_layer(spr, "{safe_layer}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
 
     local cel = target:cel(spr.frames[idx])
     if not cel then print("ERROR:No cel at that layer/frame") return end

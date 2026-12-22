@@ -1,7 +1,7 @@
 import os
-from ..core.commands import AsepriteCommand, lua_escape, reject_traversal
-from ..core.lua import FIND_LAYER
+from ..core.commands import AsepriteCommand, lua_escape, reject_traversal, missing
 from .. import mcp
+from ._lua import FIND_LAYER, layer_note
 
 @mcp.tool()
 async def create_canvas(width: int, height: int, filename: str = "canvas.aseprite") -> str:
@@ -26,6 +26,8 @@ async def create_canvas(width: int, height: int, filename: str = "canvas.aseprit
     """
 
     success, output = AsepriteCommand.execute_lua_script_checked(script)
+    if success and not os.path.exists(filename):
+        success, output = False, "Aseprite exited 0 but wrote no file"
 
     if success:
         return f"Canvas created successfully: {filename}"
@@ -43,7 +45,7 @@ async def add_layer(filename: str, layer_name: str, group: str = "") -> str:
             "group/subgroup" path (default: top level)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     safe_layer_name = lua_escape(layer_name)
     safe_group = lua_escape(group)
@@ -52,18 +54,20 @@ async def add_layer(filename: str, layer_name: str, group: str = "") -> str:
     local spr = app.activeSprite
     if not spr then print("ERROR:No active sprite") return end
 
-    local parent = nil
+    local parent, why = nil
     if "{safe_group}" ~= "" then
-        parent = find_layer(spr, "{safe_group}")
-        if not parent then print("ERROR:Group not found") return end
+        parent, why = find_layer(spr, "{safe_group}")
+        if not parent then print("ERROR:" .. (why or "Group not found")) return end
         if not parent.isGroup then print("ERROR:Target is not a group") return end
     end
 
+    local lyr
     app.transaction(function()
-        local lyr = spr:newLayer()
+        lyr = spr:newLayer()
         lyr.name = "{safe_layer_name}"
         if parent then lyr.parent = parent end
     end)
+    note_layer(lyr)
 
     spr:saveAs(spr.filename)
     print("OK")
@@ -73,7 +77,7 @@ async def add_layer(filename: str, layer_name: str, group: str = "") -> str:
 
     if success:
         location = f" inside group '{group}'" if group else ""
-        return f"Layer '{layer_name}' added{location} to {filename}"
+        return f"Layer '{layer_name}' added{location} to {filename}." + layer_note(output)
     else:
         return f"Failed to add layer: {output}"
 
@@ -91,7 +95,7 @@ async def add_group(filename: str, group_name: str, parent_group: str = "") -> s
             name or "group/subgroup" path (default: top level)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     safe_group = lua_escape(group_name)
     safe_parent = lua_escape(parent_group)
@@ -100,18 +104,20 @@ async def add_group(filename: str, group_name: str, parent_group: str = "") -> s
     local spr = app.activeSprite
     if not spr then print("ERROR:No active sprite") return end
 
-    local parent = nil
+    local parent, why = nil
     if "{safe_parent}" ~= "" then
-        parent = find_layer(spr, "{safe_parent}")
-        if not parent then print("ERROR:Parent group not found") return end
+        parent, why = find_layer(spr, "{safe_parent}")
+        if not parent then print("ERROR:" .. (why or "Parent group not found")) return end
         if not parent.isGroup then print("ERROR:Target is not a group") return end
     end
 
+    local grp
     app.transaction(function()
-        local grp = spr:newGroup()
+        grp = spr:newGroup()
         grp.name = "{safe_group}"
         if parent then grp.parent = parent end
     end)
+    note_layer(grp)
 
     spr:saveAs(spr.filename)
     print("OK")
@@ -121,7 +127,7 @@ async def add_group(filename: str, group_name: str, parent_group: str = "") -> s
 
     if success:
         location = f" inside '{parent_group}'" if parent_group else ""
-        return f"Group '{group_name}' created{location} in {filename}"
+        return f"Group '{group_name}' created{location} in {filename}." + layer_note(output)
     return f"Failed to create group: {output}"
 
 @mcp.tool()
@@ -132,7 +138,7 @@ async def add_frame(filename: str) -> str:
         filename: Name of the Aseprite file to modify
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     
     script = """
     local spr = app.activeSprite
@@ -162,7 +168,7 @@ async def set_frame(filename: str, frame_index: int) -> str:
         frame_index: Frame index starting at 1
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     script = f"""
     local spr = app.activeSprite
@@ -198,7 +204,7 @@ async def set_frame_duration(filename: str, frame_index: int, duration_ms: int) 
         duration_ms: Duration in milliseconds
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if duration_ms <= 0:
         return "Duration must be > 0"
 
@@ -228,7 +234,11 @@ async def set_frame_duration(filename: str, frame_index: int, duration_ms: int) 
 
 @mcp.tool()
 async def set_layer(filename: str, layer_name: str, create_if_missing: bool = False) -> str:
-    """Set the active layer by name.
+    """Check that a layer exists, or create it (create_if_missing).
+
+    The active layer is not stored in the file, so later calls do not remember it: draw_pixels, draw_line,
+    draw_rectangle, draw_circle and fill_area always use the bottom layer. To draw on a chosen layer use
+    draw_pixels_at, draw_line_at, draw_rectangle_at, draw_circle_at, fill_area_at or paint_many.
 
     Args:
         filename: Name of the Aseprite file to modify
@@ -236,7 +246,7 @@ async def set_layer(filename: str, layer_name: str, create_if_missing: bool = Fa
         create_if_missing: Create layer if it does not exist
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     create_flag = "true" if create_if_missing else "false"
     safe_layer_name = lua_escape(layer_name)
@@ -246,19 +256,11 @@ async def set_layer(filename: str, layer_name: str, create_if_missing: bool = Fa
     if not spr then print("ERROR:No active sprite") return end
 
     {FIND_LAYER}
-    local target = find_layer(spr, "{safe_layer_name}")
-
-    app.transaction(function()
-        if not target then
-            if {create_flag} then
-                target = spr:newLayer()
-                target.name = "{safe_layer_name}"
-            else
-                return
-            end
-        end
-        app.activeLayer = target
-    end)
+    local target, why
+    if {create_flag} then target, why = layer_for(spr, "{safe_layer_name}")
+    else target, why = find_layer(spr, "{safe_layer_name}") end
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
+    app.activeLayer = target
 
     spr:saveAs(spr.filename)
     print("OK")

@@ -1,9 +1,10 @@
 import os
 from typing import List, Dict, Any
-from ..core.commands import AsepriteCommand, lua_escape
-from ..core.lua import FIND_LAYER, NORMALIZE_CEL, PSET
+from ..core.commands import AsepriteCommand, lua_escape, missing
+from ..core.lua import NORMALIZE_CEL, PSET
 from ..core.colors import parse_hex_color
 from .. import mcp
+from ._lua import FIND_LAYER
 
 
 def _parse_hex_color(value: str) -> tuple[int, int, int, int] | None:
@@ -22,7 +23,7 @@ async def draw_pixels(filename: str, pixels: List[Dict[str, Any]]) -> str:
             where color is a hex code like "#FF0000"
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     script = NORMALIZE_CEL + """
     local spr = app.activeSprite
@@ -90,7 +91,7 @@ async def draw_line(filename: str, x1: int, y1: int, x2: int, y2: int, color: st
         thickness: Line thickness in pixels (default: 1)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     rgb = _parse_hex_color(color)
     if rgb is None:
@@ -177,7 +178,7 @@ async def draw_rectangle(filename: str, x: int, y: int, width: int, height: int,
         fill: Whether to fill the rectangle (default: False)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if width <= 0 or height <= 0:
         return "Width and height must be > 0"
 
@@ -237,7 +238,7 @@ async def fill_area(filename: str, x: int, y: int, color: str = "#000000") -> st
         color: Hex color code (default: "#000000")
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     rgb = _parse_hex_color(color)
     if rgb is None:
@@ -291,7 +292,7 @@ async def draw_circle(filename: str, center_x: int, center_y: int, radius: int, 
         fill: Whether to fill the circle (default: False)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     rgb = _parse_hex_color(color)
     if rgb is None:
@@ -351,10 +352,10 @@ async def draw_pixels_at(
         layer_name: Layer name to target
         frame_index: Frame index starting at 1
         pixels: List of pixel data with x/y/color
-        create_if_missing: Create cel if it does not exist
+        create_if_missing: Create the cel if the frame has none (the layer must exist: add_layer)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     safe_layer_name = lua_escape(layer_name)
     create_flag = "true" if create_if_missing else "false"
@@ -367,8 +368,9 @@ async def draw_pixels_at(
 
     {FIND_LAYER}
     {NORMALIZE_CEL}
-    local target = find_layer(spr, "{safe_layer_name}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_pixel_layer(spr, "{safe_layer_name}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
+    if target.isGroup then print("ERROR:Layer is a group: " .. target.name) return end
 
     app.transaction(function()
         app.activeLayer = target
@@ -428,10 +430,10 @@ async def draw_line_at(
         y2 (int): The y coordinate of the second point of the line.
         color (str, optional): The color to draw the line with. Defaults to "#000000".
         thickness (int, optional): The thickness of the line. Defaults to 1.
-        create_if_missing (bool, optional): Whether to create the layer if it doesn't exist. Defaults to True.
+        create_if_missing (bool, optional): Create the cel when the frame has none on this layer (the layer itself must exist: add_layer). Defaults to True.
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     rgb = _parse_hex_color(color)
     if rgb is None:
@@ -477,8 +479,9 @@ async def draw_line_at(
 
     {FIND_LAYER}
     {NORMALIZE_CEL}
-    local target = find_layer(spr, "{safe_layer_name}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_pixel_layer(spr, "{safe_layer_name}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
+    if target.isGroup then print("ERROR:Layer is a group: " .. target.name) return end
 
     app.transaction(function()
         app.activeLayer = target
@@ -527,10 +530,10 @@ async def draw_rectangle_at(
         height (int): The height of the rectangle.
         color (str, optional): The color to draw the rectangle with. Defaults to "#000000".
         fill (bool, optional): Whether to fill the rectangle. Defaults to False.
-        create_if_missing (bool, optional): Whether to create the layer if it doesn't exist. Defaults to True.
+        create_if_missing (bool, optional): Create the cel when the frame has none on this layer (the layer itself must exist: add_layer). Defaults to True.
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if width <= 0 or height <= 0:
         return "Width and height must be > 0"
 
@@ -551,8 +554,9 @@ async def draw_rectangle_at(
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
     {FIND_LAYER}
-    local target = find_layer(spr, "{safe_layer_name}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_pixel_layer(spr, "{safe_layer_name}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
+    if target.isGroup then print("ERROR:Layer is a group: " .. target.name) return end
 
     app.transaction(function()
         app.activeLayer = target
@@ -604,10 +608,10 @@ async def draw_circle_at(
         radius (int): The radius of the circle.
         color (str, optional): The color to draw the circle with. Defaults to "#000000".
         fill (bool, optional): Whether to fill the circle. Defaults to False.
-        create_if_missing (bool, optional): Whether to create the layer if it doesn't exist. Defaults to True.
+        create_if_missing (bool, optional): Create the cel when the frame has none on this layer (the layer itself must exist: add_layer). Defaults to True.
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     rgb = _parse_hex_color(color)
     if rgb is None:
@@ -624,8 +628,9 @@ async def draw_circle_at(
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
     {FIND_LAYER}
-    local target = find_layer(spr, "{safe_layer_name}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_pixel_layer(spr, "{safe_layer_name}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
+    if target.isGroup then print("ERROR:Layer is a group: " .. target.name) return end
 
     app.transaction(function()
         app.activeLayer = target
@@ -676,10 +681,10 @@ async def fill_area_at(
         x (int): The x coordinate of the point to start filling from.
         y (int): The y coordinate of the point to start filling from.
         color (str, optional): The color to fill the area with. Defaults to "#000000".
-        create_if_missing (bool, optional): Whether to create the layer if it doesn't exist. Defaults to True.
+        create_if_missing (bool, optional): Create the cel when the frame has none on this layer (the layer itself must exist: add_layer). Defaults to True.
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     rgb = _parse_hex_color(color)
     if rgb is None:
@@ -696,8 +701,9 @@ async def fill_area_at(
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
     {FIND_LAYER}
-    local target = find_layer(spr, "{safe_layer_name}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_pixel_layer(spr, "{safe_layer_name}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
+    if target.isGroup then print("ERROR:Layer is a group: " .. target.name) return end
 
     app.transaction(function()
         app.activeLayer = target
@@ -744,10 +750,10 @@ async def draw_polygon(
         points (List[Dict[str, int]]): The list of points to draw the polygon.
         color (str, optional): The color to draw the polygon with. Defaults to "#000000".
         fill (bool, optional): Whether to fill the polygon. Defaults to False.
-        create_if_missing (bool, optional): Whether to create the layer if it doesn't exist. Defaults to True.
+        create_if_missing (bool, optional): Create the cel when the frame has none on this layer (the layer itself must exist: add_layer). Defaults to True.
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if len(points) < 3:
         return "Polygon requires at least 3 points"
 
@@ -819,8 +825,9 @@ async def draw_polygon(
     local idx = {frame_index}
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
-    local target = find_layer(spr, "{safe_layer_name}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_pixel_layer(spr, "{safe_layer_name}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
+    if target.isGroup then print("ERROR:Layer is a group: " .. target.name) return end
 
     app.transaction(function()
         app.activeLayer = target
@@ -868,10 +875,10 @@ async def draw_path(
         points (List[Dict[str, int]]): The points to draw the path with.
         color (str, optional): The color to draw the path with. Defaults to "#000000".
         thickness (int, optional): The thickness of the path. Defaults to 1.
-        create_if_missing (bool, optional): Whether to create the layer if it doesn't exist. Defaults to True.
+        create_if_missing (bool, optional): Create the cel when the frame has none on this layer (the layer itself must exist: add_layer). Defaults to True.
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if len(points) < 2:
         return "Path requires at least 2 points"
 
@@ -921,8 +928,9 @@ async def draw_path(
     local idx = {frame_index}
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
-    local target = find_layer(spr, "{safe_layer_name}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_pixel_layer(spr, "{safe_layer_name}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
+    if target.isGroup then print("ERROR:Layer is a group: " .. target.name) return end
 
     app.transaction(function()
         app.activeLayer = target
@@ -973,10 +981,10 @@ async def apply_gradient_rect(
         color_start (str): The start color of the gradient.
         color_end (str): The end color of the gradient.
         horizontal (bool, optional): Whether to draw the gradient horizontally. Defaults to True.
-        create_if_missing (bool, optional): Whether to create the layer if it doesn't exist. Defaults to True.
+        create_if_missing (bool, optional): Create the cel when the frame has none on this layer (the layer itself must exist: add_layer). Defaults to True.
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if width <= 0 or height <= 0:
         return "Width and height must be > 0"
 
@@ -1003,8 +1011,9 @@ async def apply_gradient_rect(
     local idx = {frame_index}
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
-    local target = find_layer(spr, "{safe_layer_name}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_pixel_layer(spr, "{safe_layer_name}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
+    if target.isGroup then print("ERROR:Layer is a group: " .. target.name) return end
 
     app.transaction(function()
         app.activeLayer = target
@@ -1066,10 +1075,10 @@ async def draw_ellipse_at(
         radius_y: Vertical radius in pixels
         color: Hex color code (default "#000000")
         fill: Fill the ellipse instead of outlining it
-        create_if_missing: Create the cel if it does not exist
+        create_if_missing: Create the cel if the frame has none (the layer must exist: add_layer)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if radius_x <= 0 or radius_y <= 0:
         return "radius_x and radius_y must be > 0"
 
@@ -1088,8 +1097,9 @@ async def draw_ellipse_at(
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
     {FIND_LAYER}
-    local target = find_layer(spr, "{safe_layer_name}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_pixel_layer(spr, "{safe_layer_name}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
+    if target.isGroup then print("ERROR:Layer is a group: " .. target.name) return end
 
     app.transaction(function()
         app.activeLayer = target

@@ -1,8 +1,9 @@
 import os
-from ..core.commands import AsepriteCommand, lua_escape
-from ..core.lua import FIND_LAYER, NORMALIZE_CEL, PSET
+from ..core.commands import AsepriteCommand, lua_escape, missing
+from ..core.lua import NORMALIZE_CEL, PSET
 from ..core.colors import parse_hex_color
 from .. import mcp
+from ._lua import FIND_LAYER
 
 
 def _parse_hex_color(value: str) -> tuple[int, int, int] | None:
@@ -41,7 +42,7 @@ async def move_region(
         dest_y: New top edge for the region
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if width <= 0 or height <= 0:
         return "Width and height must be > 0"
 
@@ -56,8 +57,9 @@ async def move_region(
     local idx = {frame_index}
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
-    local target = find_layer(spr, "{safe_layer}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
+    if target.isGroup then print("ERROR:Layer is a group: " .. target.name) return end
 
     app.transaction(function()
         local cel = normalize_cel(spr, target, spr.frames[idx], false)
@@ -135,7 +137,7 @@ async def copy_region(
         target_frame_index: Destination frame (default: same as source)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if width <= 0 or height <= 0:
         return "Width and height must be > 0"
 
@@ -155,10 +157,10 @@ async def copy_region(
     if src_idx < 1 or src_idx > #spr.frames then print("ERROR:Source frame index out of range") return end
     if dst_idx < 1 or dst_idx > #spr.frames then print("ERROR:Target frame index out of range") return end
 
-    local src_layer = find_layer(spr, "{safe_layer}")
-    if not src_layer then print("ERROR:Source layer not found") return end
-    local dst_layer = find_layer(spr, "{safe_target_layer}")
-    if not dst_layer then print("ERROR:Target layer not found") return end
+    local src_layer, why = find_layer(spr, "{safe_layer}")
+    if not src_layer then print("ERROR:" .. (why or "Source layer not found")) return end
+    local dst_layer, why = find_layer(spr, "{safe_target_layer}")
+    if not dst_layer then print("ERROR:" .. (why or "Target layer not found")) return end
 
     app.transaction(function()
         local src_cel = normalize_cel(spr, src_layer, spr.frames[src_idx], false)
@@ -228,7 +230,7 @@ async def erase_region(
         height: Region height
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if width <= 0 or height <= 0:
         return "Width and height must be > 0"
 
@@ -242,8 +244,9 @@ async def erase_region(
     local idx = {frame_index}
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
-    local target = find_layer(spr, "{safe_layer}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
+    if target.isGroup then print("ERROR:Layer is a group: " .. target.name) return end
 
     app.transaction(function()
         local cel = normalize_cel(spr, target, spr.frames[idx], false)
@@ -287,7 +290,7 @@ async def erase_color(
         tolerance: Per-channel tolerance 0-255 (default 0 = exact match)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     rgb = _parse_hex_color(color)
     if rgb is None:
@@ -305,8 +308,8 @@ async def erase_color(
     local idx = {frame_index}
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
 
-    local target = find_layer(spr, "{safe_layer}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
 
     local cel = target:cel(spr.frames[idx])
     if not cel then print("ERROR:No cel at that layer/frame") return end

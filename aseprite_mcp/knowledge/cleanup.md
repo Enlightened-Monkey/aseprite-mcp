@@ -77,7 +77,25 @@ When a feature won't read (a smile, a pose, a held object), make 2-4 variants on
 | Readability | Does it pass the 1x, blur, value and blind-read checks? |
 
 ## Automatic pass
-Run `cleanup_sprite` first on any rough, resized or noisy sprite. It recovers the pixel grid, merges near-duplicate colours, removes floating pixels and low-contrast specks, closes outline gaps, applies pixel-perfect lines, evens out line staircases, shortens bands and removes AA outside the outline, while keeping style traits it recognises and never touching dithered areas. Everything it cannot judge (pillow shading, readability) is listed for a manual pass. See the `style` topic.
+Run `cleanup_sprite` first on any rough, resized or noisy sprite. It recovers the pixel grid, merges near-duplicate colours, removes floating pixels and the fringe outside the outline (a leftover tint colour and half-transparent pixels; a few loose light pixels there need `keep_details=false`) and closes outline gaps; with `keep_details=false` it also fixes those, specks, spurs, L-corner doubles, line staircases and thickened contour parts. It keeps style traits it recognises and never touches dithered areas. Everything it cannot judge (pillow shading, readability) is listed for a manual pass. See the `style` topic.
+
+## What finishing means
+Clean-up ends when the sprite passes these checks, in this order of importance:
+1. **Closed dark outline.** One pixel wide, a dark tone (clearly darker than the darkest fill), unbroken around the whole silhouette. Count the edge pixels: nearly all of them should be dark. A half-outlined sprite looks unfinished at once.
+2. **No cropped edges.** Art that ends in a straight horizontal or vertical cut, as if a rectangle sliced it, gets a natural outlined silhouette: round off the cut and outline the new edge.
+3. **One ramp per material.** Every material (metal, skin, cloth, gem) has its own short ramp of 3-6 tones that runs from shadow to highlight with a gentle hue shift. Remove one-off tones that belong to no ramp. Colour is better matched to a finished sprite with `match_to_reference` than by eye.
+4. **Broad, calm clusters.** Fewer, larger colour areas read better than many small patches. Turn busy texture (many tiny coins, scales or noise) into a few clear shapes sitting on calm bands of the base colour.
+5. **No strays.** No lone pixels in the open, no halo or half-transparent pixels outside the outline, no one-pixel spurs on a boundary, no pinholes inside a fill.
+
+Judge by looking: view the sprite at 1x and at 4-5x, and boxed differences from `compare_to_reference` show where to look first. Numbers (score, dark share of the edge) tell you whether a pass helped, not whether it is good.
+
+## Choosing the clean-up tool
+- Unsure what is wrong: `compare_to_reference` against a finished sprite, or `lint_pixel_art` and `analyze_style` without one.
+- Obvious damage everywhere (specks, halo, floating pixels, small outline gaps): `cleanup_sprite`. Its default pass is cautious and changes next to nothing on art that is already clean.
+- Damage you want to approve one by one, or only in one part: `propose_fixes` (optionally with `element` or `region`), then `apply_fixes` with the accepted ids. Reject a proposal that touches a deliberate detail such as an eye or a glint.
+- Wrong colours: `match_to_reference`. Run it after the damage is removed so stray tones do not skew the ramps.
+- A gap or a shape that no tool proposes: `view_region` to see it, then `paint_many` (lines, curves, polygons, fills) or `write_pixel_map` (exact pixels).
+- Several layers or sprites in one file: `layer_report` and `split_layer` first, so each fix targets one sprite.
 
 ## Tools in this MCP
-`analyze_structure`, `cleanup_sprite`, `analyze_style`, `lint_pixel_art` (orphans, doubles, jaggies, banding, pillow shading, colour count), `readability_preview`, `move_region`, `copy_region`, `erase_region`, `erase_color`, `draw_pixels`, `rotate_layer`, `flip_layer`, `import_image_as_layer`, `quantize_to_palette`, `duplicate_layer`, `set_layer_visibility`, `set_layer_opacity`, `adjust_hsl`, `get_color_stats`, `analyze_palette`.
+`analyze_structure`, `cleanup_sprite`, `analyze_style`, `lint_pixel_art` (orphans, doubles, jaggies, banding, pillow shading, colour count), `readability_preview`, `move_region`, `copy_region`, `erase_region`, `erase_color`, `draw_pixels`, `rotate_layer`, `flip_layer`, `import_image_as_layer`, `quantize_to_palette`, `duplicate_layer`, `set_layer_visibility`, `set_layer_opacity`, `adjust_hsl`, `get_color_stats`, `analyze_palette`, `compare_to_reference`, `match_to_reference`, `list_elements`, `propose_fixes`, `apply_fixes`, `view_region`, `read_pixel_map`, `write_pixel_map`, `replace_colors_in_region`, `paint_many`, `layer_report`, `split_layer`.

@@ -1,6 +1,12 @@
 import glob
+import json
 import os
-from ..core.commands import AsepriteCommand, lua_escape, reject_traversal
+import tempfile
+
+import numpy as np
+from PIL import Image
+from ..core.commands import AsepriteCommand, lua_escape, reject_traversal, missing
+from ..core import pixels
 from ..core.lua import FIND_LAYER, NORMALIZE_CEL
 from .. import mcp
 
@@ -14,7 +20,7 @@ async def export_sprite(filename: str, output_filename: str, format: str = "png"
         format: Output format (default: "png", can be "png", "gif", "jpg", etc.)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     
     # Make sure format is lowercase
     format = format.lower()
@@ -58,7 +64,7 @@ async def copy_sprite(filename: str, output_filename: str, overwrite: bool = Fal
         overwrite: Whether to overwrite if output exists
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     if not output_filename.lower().endswith(".aseprite"):
         output_filename = f"{output_filename}.aseprite"
@@ -107,7 +113,7 @@ async def export_frame(
         scale: Integer nearest-neighbor scale factor (default 1)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if scale < 1 or scale > 64:
         return "scale must be between 1 and 64"
     err = reject_traversal(output_filename)
@@ -115,6 +121,13 @@ async def export_frame(
         return err
     if not output_filename.lower().endswith(".png"):
         output_filename = f"{output_filename}.png"
+
+    try:
+        n = pixels.frame_count(filename)
+    except ValueError as err:
+        return f"Failed to export frame: {err}"
+    if not 1 <= frame_index <= n:
+        return f"Frame {frame_index} out of range (sprite has {n} frame{'s' if n != 1 else ''})"
 
     f0 = frame_index - 1  # CLI --frame-range is 0-based
     args = [
@@ -165,7 +178,7 @@ async def export_spritesheet(
         list_tags: Include animation tag metadata in the JSON data file (default: False)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if sheet_type not in ("horizontal", "vertical", "rows", "columns", "packed"):
         return "sheet_type must be one of: horizontal, vertical, rows, columns, packed"
     if scale < 1 or scale > 64:
@@ -251,7 +264,7 @@ async def export_layers(
         include_hidden: Also export hidden layers (default False)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     err = reject_traversal(output_directory)
     if err:
         return err
@@ -291,7 +304,7 @@ async def export_tag(
         scale: Integer scale factor (default 1)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if scale < 1 or scale > 64:
         return "scale must be between 1 and 64"
     err = reject_traversal(output_filename)
@@ -340,12 +353,18 @@ async def import_image_as_layer(
     frame_index: int = 1,
     x: int = 0,
     y: int = 0,
+    mode: str = "merge",
 ) -> str:
     """Import an image file (PNG, etc.) into a layer of the sprite.
 
-    Useful for bringing in reference images or composing pre-made parts.
-    The layer is created if it does not exist. Works best when the sprite
-    is in RGB color mode.
+    Useful for bringing in reference images or composing pre-made parts, and
+    as the second half of the export_layer_png round trip (same x, y as the
+    offset it returned, mode "replace"). The layer is created if it does not
+    exist. Works best when the sprite is in RGB color mode.
+
+    The result says how many visible pixels were placed on the canvas and how
+    many fell outside it (clipped). When nothing lands on the canvas, nothing
+    is written and the call fails, so a wrong x, y never leaves a silent empty layer.
 
     Args:
         filename: Aseprite file to modify
@@ -354,14 +373,28 @@ async def import_image_as_layer(
         frame_index: Frame index starting at 1 (default 1)
         x: X position for the image's top-left corner (default 0)
         y: Y position for the image's top-left corner (default 0)
+        mode: "merge" (default) draws over what the cel already holds;
+            "replace" clears the cel first, so afterwards it holds only the image
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if not os.path.exists(image_path):
-        return f"Image {image_path} not found"
+        return missing(image_path, "Image")
+    if mode not in ("merge", "replace"):
+        return 'mode must be "merge" or "replace"'
 
+    src_path = os.path.abspath(image_path)
+    tmp = None
+    try:   # Aseprite reads indexed PNGs as indexed images; hand it plain RGBA instead
+        with Image.open(image_path) as im:
+            fd, tmp = tempfile.mkstemp(suffix=".png")
+            os.close(fd)
+            im.convert("RGBA").save(tmp)
+            src_path = tmp
+    except OSError:
+        pass   # a format only Aseprite reads (.aseprite, .gif...): it loads the file itself
     safe_layer = lua_escape(layer_name)
-    safe_image = lua_escape(os.path.abspath(image_path).replace("\\", "/"))
+    safe_image = lua_escape(src_path.replace("\\", "/"))
     script = f"""
     {FIND_LAYER}
     {NORMALIZE_CEL}
@@ -374,21 +407,98 @@ async def import_image_as_layer(
     local src = Image{{ fromFile = "{safe_image}" }}
     if not src then print("ERROR:Could not load image") return end
 
-    local target = find_layer(spr, "{safe_layer}")
-    app.transaction(function()
-        if not target then
-            target = spr:newLayer()
-            target.name = "{safe_layer}"
+    local placed, clipped = 0, 0
+    for it in src:pixels() do
+        if app.pixelColor.rgbaA(it()) > 0 then
+            local px, py = it.x + {x}, it.y + {y}
+            if px >= 0 and py >= 0 and px < spr.width and py < spr.height then
+                placed = placed + 1
+            else
+                clipped = clipped + 1
+            end
         end
+    end
+    if placed == 0 then
+        print("ERROR:nothing landed on the canvas: the image is " .. src.width .. "x" .. src.height ..
+              " at x={x}, y={y} (" .. clipped .. " visible pixels outside the " .. spr.width .. "x" ..
+              spr.height .. " canvas); nothing was written")
+        return
+    end
+
+    local target, why = layer_for(spr, "{safe_layer}")
+    if not target then print("ERROR:" .. why) return end
+    app.transaction(function()
         local cel = normalize_cel(spr, target, spr.frames[idx], true)
+        if "{mode}" == "replace" then cel.image:clear() end
         cel.image:drawImage(src, Point({x}, {y}))
     end)
 
     spr:saveAs(spr.filename)
+    print("PLACED:" .. placed .. ":" .. clipped)
     print("OK")
     """
 
-    success, output = AsepriteCommand.execute_lua_script_checked(script, filename)
-    if success:
-        return f"Image {image_path} imported onto '{layer_name}' frame {frame_index} in {filename}"
-    return f"Failed to import image: {output}"
+    try:
+        success, output = AsepriteCommand.execute_lua_script_checked(script, filename)
+    finally:
+        if tmp and os.path.exists(tmp):
+            os.remove(tmp)
+    if not success:
+        return f"Failed to import image: {output}"
+    line = next((l for l in output.splitlines() if l.startswith("PLACED:")), "PLACED:?:0")
+    placed, clipped = line.split(":")[1:]
+    msg = (f"Image {image_path} imported ({mode}) onto '{layer_name}' frame {frame_index} in {filename}: "
+           f"{placed} visible pixels placed on the canvas, {clipped} clipped (outside it)")
+    return msg + ("; WARNING: part of the image lies outside the canvas" if clipped != "0" else "")
+
+
+@mcp.tool()
+async def export_layer_png(
+    filename: str,
+    output_filename: str,
+    layer_name: str = "",
+    frame_index: int = 1,
+    trim: bool = True,
+    overwrite: bool = False,
+) -> str:
+    """Export one layer (or the composite) of one frame to a PNG and report where it sat.
+
+    With trim (default) the PNG is cropped to the visible pixels and the
+    result gives their offset on the canvas; without it the PNG is the full
+    canvas and the offset is 0,0. Put the PNG back with
+    import_image_as_layer(x=offset x, y=offset y, mode="replace").
+
+    Args:
+        filename: Aseprite file to read
+        output_filename: Output PNG path (never overwritten unless overwrite=true)
+        layer_name: Layer to export (name, group path or index path); empty = composite of the visible layers
+        frame_index: Frame index starting at 1 (default 1)
+        trim: Crop to the visible pixels (default true)
+        overwrite: Allow replacing an existing output file (default false)
+
+    Returns: JSON with file, offset {x, y}, size {w, h} and canvas {w, h}.
+    """
+    if not os.path.exists(filename):
+        return missing(filename)
+    err = reject_traversal(output_filename)
+    if err:
+        return err
+    if not output_filename.lower().endswith(".png"):
+        output_filename = f"{output_filename}.png"
+    if os.path.exists(output_filename) and not overwrite:
+        return f"Failed to export: {output_filename} already exists; give another path or overwrite=true"
+    try:
+        img = pixels.read_image(filename, frame_index, layer_name)
+    except ValueError as e:
+        return f"Failed to export: {e}"
+    H, W = img.shape[:2]
+    x0, y0, x1, y1 = 0, 0, W, H
+    if trim:
+        ys, xs = np.nonzero(img[..., 3])
+        if not len(xs):
+            return "Failed to export: nothing visible to export (the layer is empty in this frame); use trim=false for a blank canvas"
+        x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+    os.makedirs(os.path.dirname(os.path.abspath(output_filename)), exist_ok=True)
+    Image.fromarray(np.ascontiguousarray(img[y0:y1, x0:x1]), "RGBA").save(output_filename)
+    return json.dumps({"file": output_filename, "offset": {"x": x0, "y": y0},
+                       "size": {"w": x1 - x0, "h": y1 - y0}, "canvas": {"w": W, "h": H}})

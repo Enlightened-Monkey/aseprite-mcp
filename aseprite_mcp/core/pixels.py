@@ -10,13 +10,14 @@ Arrays are uint8 with shape (height, width, 4), RGBA, sprite-global
 coordinates (cel offsets are already applied).
 """
 import os
+import re
 import tempfile
 
 import numpy as np
 from PIL import Image
 
-from .commands import AsepriteCommand, lua_escape
-from .lua import FIND_LAYER, NORMALIZE_CEL
+from .commands import AsepriteCommand, lua_escape, missing
+from .lua import FIND_LAYER
 
 
 def _lua_path(path: str) -> str:
@@ -41,7 +42,7 @@ def read_image(filename: str, frame: int = 1, layer: str = "") -> np.ndarray:
         ValueError: on a missing file, bad frame index or unknown layer.
     """
     if not os.path.exists(filename):
-        raise ValueError(f"File {filename} not found")
+        raise ValueError(missing(filename))
     out = _tmp_png()
     safe_layer = lua_escape(layer)
     script = f"""
@@ -54,9 +55,10 @@ def read_image(filename: str, frame: int = 1, layer: str = "") -> np.ndarray:
     if "{safe_layer}" == "" then
         img:drawSprite(spr, idx)
     else
-        local layer = find_layer(spr, "{safe_layer}")
-        if not layer then print("ERROR:Layer not found: {safe_layer}") return end
+        local layer, why = resolve_layer(spr, "{safe_layer}")
+        if not layer then print("ERROR:" .. (why:gsub("^layer", "Layer"))) return end
         if layer.isGroup then print("ERROR:Layer is a group: {safe_layer}") return end
+        if layer.isTilemap then print("ERROR:Layer '{safe_layer}' is a tilemap layer; pixel tools cannot read it") return end
         local cel = layer:cel(idx)
         if cel then
             -- Convert via a temporary sprite so indexed/gray cels render as RGB.
@@ -82,46 +84,159 @@ def read_image(filename: str, frame: int = 1, layer: str = "") -> np.ndarray:
             os.remove(out)
 
 
-def write_image(filename: str, layer: str, frame: int, pixels: np.ndarray) -> None:
+def _check_new_name(layer: str) -> None:
+    if re.fullmatch(r"#[\d/]+", layer):
+        raise ValueError(f"layer name '{layer}' looks like an index path; pick another name")
+
+
+def write_image(filename: str, layer: str, frame: int, pixels: np.ndarray,
+                create: bool = False, exclusive: bool = False, above: str = "",
+                expect: np.ndarray | None = None, finish: bool = False,
+                hide: bool = True) -> dict:
     """Replace a layer's cel at a frame with a canvas-sized RGBA array.
 
-    The cel is created when missing. The sprite must be in RGB mode.
+    One run, one save: every check happens before the file changes. The cel is
+    replaced by a fresh one (a linked cel is not touched in its other frames;
+    the old cel's opacity, z-index, colour, data and properties are kept; art of
+    the old cel outside the canvas is kept too) and created when missing. The sprite must be in RGB mode. Layer names follow
+    the rule in core/lua.py: an index or group path means exactly that layer, a
+    bare name the top-level layer of that name (a single nested one when there
+    is none; several matches are refused with their index paths).
+
+    create: add the layer first, but only when the name matches no layer the
+    creating rule reuses (a top-level one, or the exact path): a nested
+    namesake is never touched, a new top-level layer is made.
+    exclusive: with create, an existing top-level namesake (or sibling, with
+    `above`) is an error, so a tool that promises a NEW layer never writes over one.
+    above: with create, the new layer goes directly above this layer, in its
+    group, with its opacity and blend mode; a new cel takes the opacity and
+    z-index of that layer's cel.
+    expect: what read_image returned for this layer and frame; when the cel
+    differs now (another process saved in between) nothing is written. Only
+    for in-place writes: a new layer leaves the read layer untouched.
+    finish: for a result layer, also fill every other frame with what `above`
+    (or, without it, the composite) shows now; with `hide` (default) also hide
+    that source (or, without it, every other top-level layer).
+
+    Returns {"hidden": [names hidden], "path": index path of the written layer}.
+    A new layer shifts the index paths above it by one.
 
     Raises:
-        ValueError: on a missing file/layer, bad frame, wrong array shape or
-        a non-RGB sprite.
+        ValueError: on a missing file/layer, bad frame, wrong array shape,
+        a non-RGB sprite or a cel that changed since `expect` was read.
     """
     if not os.path.exists(filename):
-        raise ValueError(f"File {filename} not found")
+        raise ValueError(missing(filename))
+    if not os.access(filename, os.W_OK):
+        raise ValueError(f"cannot write {filename}: read-only file or folder")
     arr = np.asarray(pixels, dtype=np.uint8)
     if arr.ndim != 3 or arr.shape[2] != 4:
         raise ValueError("pixels must have shape (height, width, 4)")
-    src = _tmp_png()
+    if expect is not None and np.shape(expect) != arr.shape:
+        raise ValueError("expect must have the same shape as pixels")
+    src, was = _tmp_png(), _tmp_png()
     Image.fromarray(arr, "RGBA").save(src)
+    if expect is not None:
+        Image.fromarray(np.asarray(expect, dtype=np.uint8), "RGBA").save(was)
     safe_layer = lua_escape(layer)
     script = f"""
     {FIND_LAYER}
-    {NORMALIZE_CEL}
     local spr = app.activeSprite
     if not spr then print("ERROR:No active sprite") return end
     if spr.colorMode ~= ColorMode.RGB then print("ERROR:Sprite must be in RGB color mode") return end
     local idx = {int(frame)}
     if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
-    local layer = find_layer(spr, "{safe_layer}")
-    if not layer then print("ERROR:Layer not found: {safe_layer}") return end
-    if layer.isGroup then print("ERROR:Layer is a group: {safe_layer}") return end
     local src = Image{{ fromFile = "{_lua_path(src)}" }}
     if src.width ~= spr.width or src.height ~= spr.height then
         print("ERROR:Image size " .. src.width .. "x" .. src.height ..
               " does not match sprite " .. spr.width .. "x" .. spr.height)
         return
     end
+    local above, layer, why
+    if "{lua_escape(above)}" ~= "" then
+        above, why = resolve_layer(spr, "{lua_escape(above)}")
+        if not above then print("ERROR:" .. (why:gsub("^layer", "Layer"))) return end
+    end
+    if {"true" if create else "false"} then
+        layer, why = own_layer(spr, "{safe_layer}")
+        if why then print("ERROR:" .. why) return end
+        if layer and {"true" if exclusive else "false"} then
+            print("ERROR:Layer '{safe_layer}' already exists; give a new name") return
+        end
+        if not layer then
+            layer, why = new_layer_above(spr, "{safe_layer}", above, {"true" if exclusive else "false"})
+            if not layer then print("ERROR:" .. why) return end
+        end
+    else
+        layer, why = resolve_layer(spr, "{safe_layer}")
+        if not layer then print("ERROR:" .. (why:gsub("^layer", "Layer"))) return end
+    end
+    if layer.isGroup then print("ERROR:Layer is a group: {safe_layer}") return end
+    if layer.isTilemap then print("ERROR:Layer '{safe_layer}' is a tilemap layer; pixel tools cannot write it") return end
+    if {"true" if expect is not None else "false"} then
+        local was = Image{{ fromFile = "{_lua_path(was)}" }}
+        local cur = Image(spr.width, spr.height, ColorMode.RGB)
+        local c = layer:cel(idx)
+        if c then cur:drawImage(c.image, c.position) end
+        for it in cur:pixels() do   -- transparent pixels match whatever their colour bytes say
+            local a, b = it(), was:getPixel(it.x, it.y)
+            if a ~= b and (app.pixelColor.rgbaA(a) > 0 or app.pixelColor.rgbaA(b) > 0) then
+                print("ERROR:Layer '{safe_layer}' changed since it was read; read it again and retry") return
+            end
+        end
+    end
     app.transaction(function()
-        local cel = normalize_cel(spr, layer, spr.frames[idx], true)
-        cel.image = src
-        cel.position = Point(0, 0)
+        local old = layer:cel(idx)
+        local keep = {{opacity = 255, z = 0}}
+        local ref = old or (above and above:cel(idx))
+        if ref then keep.opacity, keep.z = ref.opacity, ref.zIndex end
+        if old then
+            keep.color, keep.data, keep.props = old.color, old.data, {{}}
+            for k, v in pairs(old.properties) do keep.props[k] = v end   -- old is deleted by newCel
+        end
+        -- old art outside the canvas stays: the new cel spans the canvas and the old cel
+        local ox, oy = 0, 0
+        local img = src
+        if old then
+            local p, im = old.position, old.image
+            ox, oy = math.min(0, p.x), math.min(0, p.y)
+            local w, h = math.max(spr.width, p.x + im.width) - ox, math.max(spr.height, p.y + im.height) - oy
+            if w ~= spr.width or h ~= spr.height then
+                img = Image(w, h, ColorMode.RGB)
+                img:drawImage(im, Point(p.x - ox, p.y - oy), 255, BlendMode.SRC)
+                img:drawImage(src, Point(-ox, -oy), 255, BlendMode.SRC)
+            end
+        end
+        local cel = spr:newCel(layer, spr.frames[idx], img, Point(ox, oy))
+        cel.opacity, cel.zIndex = keep.opacity, keep.z
+        if old then
+            cel.color, cel.data = keep.color, keep.data
+            for k, v in pairs(keep.props) do cel.properties[k] = v end
+        end
+        if {"true" if finish else "false"} then
+            for f = 1, #spr.frames do
+                if f ~= idx then
+                    local img = Image(spr.width, spr.height, ColorMode.RGB)
+                    local c = above and above:cel(f)
+                    if not above then img:drawSprite(spr, f)
+                    elseif c then img:drawImage(c.image, c.position) end
+                    local nc = spr:newCel(layer, spr.frames[f], img, Point(0, 0))
+                    nc.opacity, nc.zIndex = c and c.opacity or 255, c and c.zIndex or 0
+                end
+            end
+            if {"true" if hide else "false"} then
+                if above then
+                    if above.isVisible then above.isVisible = false print("HIDDEN:" .. above.name) end
+                else
+                    for _, l in ipairs(spr.layers) do
+                        if l ~= layer and l.isVisible then l.isVisible = false print("HIDDEN:" .. l.name) end
+                    end
+                end
+            end
+        end
     end)
     spr:saveAs(spr.filename)
+    print("PATH:" .. path_of(layer))
     print("OK")
     """
     try:
@@ -129,8 +244,33 @@ def write_image(filename: str, layer: str, frame: int, pixels: np.ndarray) -> No
         if not ok:
             raise ValueError(output.strip() or "Aseprite failed to write image")
     finally:
-        if os.path.exists(src):
-            os.remove(src)
+        for p in (src, was):
+            if os.path.exists(p):
+                os.remove(p)
+    lines = output.splitlines()
+    return {"hidden": [x[len("HIDDEN:"):] for x in lines if x.startswith("HIDDEN:")],
+            "path": next((x[len("PATH:"):] for x in lines if x.startswith("PATH:")), "")}
+
+
+def write_result_layer(filename: str, target: str, frame: int, pixels: np.ndarray,
+                       source: str = "", hide: bool = True) -> dict:
+    """Put a tool's result on a NEW layer; returns {"hidden": [...], "path": ...}.
+
+    The layer sits directly above `source` (same group, opacity, blend mode and
+    cel z-index); without a source it goes on top. The other frames get a copy
+    of what the source (or the composite) shows now, so no frame goes blank.
+    With `hide` (default) the source, or without one every other top-level
+    layer, is hidden. An existing layer of that name is an error: a result never
+    overwrites. One Aseprite run and one save do all of it, so an interruption
+    leaves the file as it was.
+    """
+    return write_image(filename, target, frame, pixels, create=True, exclusive=True, above=source,
+                       finish=True, hide=hide)
+
+
+def result_note(path: str) -> str:
+    """Report line for a new layer: where it is and what shifted."""
+    return f"new layer at index path {path}; index paths above it have shifted up by one"
 
 
 def read_frames(filename: str, layer: str = "") -> list[np.ndarray]:
@@ -140,7 +280,7 @@ def read_frames(filename: str, layer: str = "") -> list[np.ndarray]:
 
 def frame_count(filename: str) -> int:
     if not os.path.exists(filename):
-        raise ValueError(f"File {filename} not found")
+        raise ValueError(missing(filename))
     ok, output = AsepriteCommand.execute_lua_script_checked(
         'local spr = app.activeSprite\n'
         'if not spr then print("ERROR:No active sprite") return end\n'
@@ -187,22 +327,47 @@ def create_sprite(path: str, pixels: np.ndarray, layer: str = "Layer 1") -> None
             os.remove(src)
 
 
-def add_layer(filename: str, layer: str) -> None:
-    """Add an empty top-level layer (no-op when it already exists)."""
+def _ensure(filename: str, layer: str, exclusive: bool) -> None:
     script = f"""
+    {FIND_LAYER}
     local spr = app.activeSprite
     if not spr then print("ERROR:No active sprite") return end
-    for _, l in ipairs(spr.layers) do
-        if l.name == "{lua_escape(layer)}" then print("OK") return end
+    local l, why = own_layer(spr, "{lua_escape(layer)}")
+    if why then print("ERROR:" .. why) return end
+    if l then
+        if {"true" if exclusive else "false"} then
+            print("ERROR:Layer '{lua_escape(layer)}' already exists; give a new name") return
+        end
+        print("OK") return
     end
-    local l = spr:newLayer()
-    l.name = "{lua_escape(layer)}"
+    l, why = layer_for(spr, "{lua_escape(layer)}")
+    if not l then print("ERROR:" .. why) return end
     spr:saveAs(spr.filename)
     print("OK")
     """
     ok, output = AsepriteCommand.execute_lua_script_checked(script, filename)
     if not ok:
         raise ValueError(output.strip() or "Could not add layer")
+
+
+def add_layer(filename: str, layer: str, exclusive: bool = False) -> None:
+    """Add an empty top-level layer.
+
+    Does nothing when a top-level layer of that name exists (a nested namesake
+    does not count and is never touched), unless `exclusive`: then that
+    top-level namesake is an error, so a tool that promises a NEW layer never
+    writes over one. A name like "#2" is refused: tools read it as an index path.
+    """
+    _check_new_name(layer)
+    _ensure(filename, layer, exclusive)
+
+
+def ensure_layer(filename: str, layer: str) -> None:
+    """Make sure `layer` is there for a write: an index or group path must exist;
+    a bare name reuses the top-level layer of that name or adds one (a nested
+    namesake is not reused). A new name that looks like an index path is refused.
+    """
+    _ensure(filename, layer, False)
 
 
 def hide_layers_except(filename: str, keep: str) -> list[str]:
@@ -224,15 +389,37 @@ def hide_layers_except(filename: str, keep: str) -> list[str]:
     return [line[len("HIDDEN:"):] for line in output.splitlines() if line.startswith("HIDDEN:")]
 
 
+def hide_layer(filename: str, layer: str) -> list[str]:
+    """Hide one layer (name or path) in every frame; returns the names hidden."""
+    script = f"""
+    {FIND_LAYER}
+    local spr = app.activeSprite
+    if not spr then print("ERROR:No active sprite") return end
+    local l, why = find_layer(spr, "{lua_escape(layer)}")
+    if not l then print("ERROR:" .. (why or "Layer not found: {lua_escape(layer)}")) return end
+    if l.isVisible then
+        l.isVisible = false
+        print("HIDDEN:" .. l.name)
+    end
+    spr:saveAs(spr.filename)
+    """
+    ok, output = AsepriteCommand.execute_lua_script_checked(script, filename)
+    if not ok:
+        raise ValueError(output.strip() or "Could not hide layer")
+    return [line[len("HIDDEN:"):] for line in output.splitlines() if line.startswith("HIDDEN:")]
+
+
 def list_layers(filename: str) -> list[str]:
-    """Paths ("group/child") of every non-group layer, bottom to top."""
+    """Paths ("group/child") of every layer that holds pixels (no groups, no tilemap layers), bottom to top."""
+    if not os.path.exists(filename):
+        raise ValueError(missing(filename))
     script = """
     local spr = app.activeSprite
     if not spr then print("ERROR:No active sprite") return end
     local function walk(layers, prefix)
         for _, l in ipairs(layers) do
             local path = prefix .. l.name
-            if l.isGroup then walk(l.layers, path .. "/") else print("LAYER:" .. path) end
+            if l.isGroup then walk(l.layers, path .. "/") elseif not l.isTilemap then print("LAYER:" .. path) end
         end
     end
     walk(spr.layers, "")

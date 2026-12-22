@@ -110,6 +110,80 @@ def _bezier(points: list[tuple[float, float]], t: np.ndarray) -> np.ndarray:
     return basis @ pts
 
 
+def _window_order(runs: list[dict], bad: list[int]) -> list[tuple[int, int, list[tuple]]]:
+    """Group jaggy runs into windows and re-order them into a clean rhythm.
+
+    Returns (first, last, new_runs) per window, new_runs being (axis, len)
+    pairs. Re-ordering keeps the same runs, so the chain's end points do not
+    move. Inside a trend (a curve, possibly through 45 degrees) runs are
+    sorted by steepness to follow the trend; on a straight stretch odd runs
+    move to the end of the stretch.
+    """
+    out, groups = [], []
+    for i in bad:
+        if groups and i <= groups[-1][-1] + 1:
+            groups[-1].append(i)
+        else:
+            groups.append([i])
+    n = len(runs)
+    desc = lambda k: (runs[k]["axis"], runs[k]["len"])
+    for g in groups:
+        lo, hi = max(1, g[0] - 1), min(n - 2, g[-1] + 1)
+        if any(runs[k]["break"] for k in range(lo + 1, hi + 1)):
+            continue
+        before = L._slope_value(runs[lo - 1]) if lo - 1 >= 0 else None
+        after = L._slope_value(runs[hi + 1]) if hi + 1 < n else None
+        cur = [desc(k) for k in range(lo, hi + 1)]
+        slope = lambda r: L._slope_value({"axis": r[0], "len": r[1]})
+        if before is not None and after is not None and before != after:
+            new = sorted(cur, key=slope, reverse=before > after)
+        else:
+            common = Counter(cur).most_common(1)[0][0]
+            while lo - 1 >= 1 and desc(lo - 1) == common and not runs[lo]["break"]:
+                lo -= 1
+            while hi + 1 <= n - 2 and desc(hi + 1) == common and not runs[hi + 1]["break"]:
+                hi += 1
+            cur = [desc(k) for k in range(lo, hi + 1)]
+            odd = [r for r in cur if r != common]
+            new = [common] * (len(cur) - len(odd)) + sorted(odd, key=slope, reverse=True)
+        if [slope(r) for r in new] != [slope(r) for r in cur]:
+            out.append((lo, hi, new))
+    return out
+
+
+def _even_staircase(mask: np.ndarray) -> np.ndarray:
+    """Even out the staircase rhythm of a one-colour stroke without moving its
+    end points (each flagged window of runs is re-laid in a clean order)."""
+    out = mask.copy()
+    for chain in L._thin_chains(mask):
+        runs = L.chain_runs(chain)
+        for lo, hi, new in _window_order(runs, L.jaggy_runs(runs)):
+            diags = {(runs[k + 1]["pixels"][0][0] - runs[k]["pixels"][-1][0],
+                      runs[k + 1]["pixels"][0][1] - runs[k]["pixels"][-1][1]) for k in range(lo, hi)}
+            if len(diags) != 1:
+                continue
+            diag = diags.pop()
+            if not (diag[0] and diag[1]):
+                continue
+            old = [p for k in range(lo, hi + 1) for p in runs[k]["pixels"]]
+            pts, (x, y) = [], old[0]
+            for i, (axis, length) in enumerate(new):
+                step = (diag[0], 0) if axis == "h" else (0, diag[1])
+                for j in range(length):
+                    pts.append((x, y))
+                    if j < length - 1:
+                        x, y = x + step[0], y + step[1]
+                if i < len(new) - 1:
+                    x, y = x + diag[0], y + diag[1]
+            if pts[-1] != old[-1]:
+                continue
+            for px, py in set(old) - set(pts):
+                out[py, px] = False
+            for px, py in pts:
+                out[py, px] = True
+    return out
+
+
 def curve_points(control: list[tuple[float, float]]) -> list[tuple[int, int]]:
     """Rasterise a Bezier curve (2 = line, 3 = quadratic, 4 = cubic, ...)
     as a clean 1-px stroke: dense sampling, gaps bridged, L-corners removed
@@ -133,13 +207,9 @@ def curve_points(control: list[tuple[float, float]]) -> list[tuple[int, int]]:
     mask = np.zeros((max(ys) - oy + 2, max(xs) - ox + 2), dtype=bool)
     for x, y in raw:
         mask[y - oy, x - ox] = True
-    for x, y in L.find_l_corners(mask):
+    for x, y in L.find_l_corners(mask, keep_joins=False):
         mask[y, x] = False
-    canvas = np.zeros((*mask.shape, 4), np.uint8)
-    canvas[mask] = (0, 0, 0, 255)
-    from .cleanup import fix_jaggies
-    canvas, _ = fix_jaggies(canvas, [int(L._keys(canvas[mask][:1].reshape(1, 1, 4))[0, 0])])
-    ys2, xs2 = np.nonzero(canvas[..., 3] > 0)
+    ys2, xs2 = np.nonzero(_even_staircase(mask))
     return [(int(x) + ox, int(y) + oy) for x, y in zip(xs2, ys2)]
 
 

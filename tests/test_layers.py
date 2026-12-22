@@ -38,3 +38,25 @@ def test_delete_layer(sprite):
 
 def test_flatten_sprite(sprite):
     ok(run(layers.flatten_sprite(sprite)))
+
+
+def test_art_in_a_hidden_group_stays_hidden_when_read_or_flattened(base_dir):
+    import json
+    from aseprite_mcp.tools import canvas, pixel_read, script
+    path = f"{base_dir}/hidden_group.aseprite"
+    ok(run(canvas.create_canvas(16, 16, path)))
+    ok(run(script.run_lua_script("""
+local s = app.activeSprite
+local outer, inner = s:newGroup(), s:newGroup()
+inner.parent = outer
+local art, shown = s:newLayer(), s:newLayer()
+art.parent = inner
+local function fill(layer, x, w, c) local i = Image(w, 16) i:clear(c) s:newCel(layer, 1, i, Point(x, 0)) end
+fill(art, 0, 8, Color(255, 0, 0)) fill(shown, 8, 8, Color(0, 0, 255))
+outer.isVisible = false
+s:saveAs(s.filename)""", path)))
+    alpha = lambda: [p["a"] for p in json.loads(run(pixel_read.get_composite_rect(path, 7, 3, 2, 1)))]
+    assert "a=0" in run(pixel_read.get_composite_pixel(path, 3, 3))
+    assert alpha() == [0, 255]
+    ok(run(layers.flatten_sprite(path)))
+    assert alpha() == [0, 255]

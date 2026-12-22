@@ -1,7 +1,7 @@
 import os
 import json
 from typing import List
-from ..core.commands import AsepriteCommand, lua_escape
+from ..core.commands import AsepriteCommand, lua_escape, missing
 from .. import mcp
 
 def _parse_layer_frame_ranges(layer_frame_ranges: List[str] | None) -> str:
@@ -62,7 +62,7 @@ async def ensure_layers_present(
 ) -> str:
     """Ensure cels exist for layers across a frame range."""
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if not layer_names:
         return "Layer names list cannot be empty"
 
@@ -85,6 +85,7 @@ async def ensure_layers_present(
     for _, name in ipairs(names) do
         for _, layer in ipairs(spr.layers) do
             if layer.name == name then
+                if layer.isTilemap then print("ERROR:'" .. name .. "' is a tilemap layer; its cels are tile maps, not pixels") return end
                 table.insert(targets, layer)
                 break
             end
@@ -136,7 +137,7 @@ async def validate_scene(
     Returns JSON with missing layers and missing cels.
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if not required_layers:
         return "Required layers list cannot be empty"
 
@@ -230,7 +231,7 @@ async def audit_animation(
     Returns JSON for AI consumption (summary, overlaps, out_of_range, optional cels).
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if start_frame < 1:
         return "Start frame must be >= 1"
     if end_frame is not None and end_frame < start_frame:
@@ -472,7 +473,7 @@ async def animation_sanitize(
     Returns JSON for AI consumption (summary, layer_stats, alerts, overlaps).
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if start_frame < 1:
         return "Start frame must be >= 1"
     if end_frame is not None and end_frame < start_frame:

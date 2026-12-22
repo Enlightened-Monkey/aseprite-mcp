@@ -1,7 +1,7 @@
 [project]
 name = "aseprite-mcp"
-version = "0.1.0"
-description = "Add your description here"
+version = "0.2.0"
+description = "MCP server that lets an AI agent draw, animate and finish pixel art in Aseprite: drawing and animation tools, pixel-art linting and style analysis, rule-based clean-up fixes the agent reviews, and measuring a rough sprite against a finished reference."
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [

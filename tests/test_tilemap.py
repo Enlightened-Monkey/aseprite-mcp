@@ -39,3 +39,10 @@ def test_set_tiles_rejects_out_of_range_index(sprite):
     result = run(tilemap.set_tiles(sprite, "terrain", 1, [
         {"col": 0, "row": 0, "tile_index": 99}]))
     assert "out of range" in result
+
+
+def test_set_tiles_refuses_a_misspelt_key(sprite):
+    before = run(tilemap.get_tile_at(sprite, "terrain", 1, 0, 3))
+    result = run(tilemap.set_tiles(sprite, "terrain", 1, [{"col": 0, "row": 3, "tile": 2}]))
+    assert result.startswith("Failed") and "tile_index" in result
+    assert run(tilemap.get_tile_at(sprite, "terrain", 1, 0, 3)) == before

@@ -2,7 +2,7 @@
 
 A Python MCP server that gives AI assistants full control over [Aseprite](https://www.aseprite.org/) for creating pixel art and animated sprites.
 
-**104 tools across 17 categories** â€” canvas, drawing, layers, animation, palettes, effects, slices, tilemaps, exports, visual-feedback/analysis tools, and a raw Lua escape hatch. The tool set is designed so an LLM has everything it needs to produce *good* pixel art, not just primitives: shading ramps with hue shifting, ordered dithering, outlines, retro palette presets with quantization, onion-skin renders, and frame diffing for animation work.
+**164 tools** â€” canvas, drawing, layers, animation, palettes, effects, slices, tilemaps, exports, visual-feedback/analysis tools, pixel-art linting and style analysis, a finishing toolkit (review-and-apply clean-up fixes, matching a rough sprite to a finished one, layer tidy-up, text-grid pixel editing) and a raw Lua escape hatch. The tool set is designed so an LLM has everything it needs to produce *good* pixel art, not just primitives: shading ramps with hue shifting, ordered dithering, outlines, retro palette presets with quantization, onion-skin renders, and frame diffing for animation work.
 
 ## Example: a swordsman, drawn and animated by Claude
 
@@ -46,6 +46,10 @@ Both were created end-to-end by Claude Fable 5 through this server's MCP tools â
 | [Quality](#quality) | 4 | Validate and sanitize animation consistency |
 | [Scene](#scene) | 1 | Copy layers between sprite files |
 | [Preview & Guide](#preview--guide) | 3 | Local HTTP preview server, workflow guide |
+| [Pixel maps & region edits](#pixel-maps--region-edits) | 5 | Read and write a region as a text grid, zoomed views, exact colour swaps, batched shapes |
+| [Clean-up proposals](#clean-up-proposals) | 3 | Name the parts of a sprite, propose fixes, apply the ones the agent accepts |
+| [Reference matching](#reference-matching) | 2 | Measure a rough sprite against a finished one, recolour it onto the reference's ramps |
+| [Layer organisation](#layer-organisation) | 3 | Report on layers, tidy structure in one transaction, split a layer into its parts |
 | [Scripting](#scripting) | 1 | Raw Lua escape hatch for anything not covered above |
 
 ### Canvas
@@ -58,7 +62,7 @@ Both were created end-to-end by Claude Fable 5 through this server's MCP tools â
 | `add_frame` | Append a new frame |
 | `set_frame` | Set the active frame |
 | `set_frame_duration` | Set one frame's duration in ms |
-| `set_layer` | Set the active layer (optionally creating it) |
+| `set_layer` | Check that a layer exists or create it; not remembered between calls, so draw on a chosen layer with the `draw_*_at` tools |
 
 ### Drawing
 
@@ -286,7 +290,7 @@ Pixel-art technique knowledge and checks. Algorithms run in Python on the frame'
 | `lint_pixel_art` | (`respect_style=true` skips traits that belong to the recognised style.) Finds stray pixels, L-corner doubles, jaggy line steps, banding, pillow shading, too many / near-duplicate colours, pure black, dither on small sprites and AA outside the outline. Returns a JSON report plus an image with every flagged pixel boxed |
 | `readability_preview` | One contact sheet: 1x, 2x, zoomed, blurred, silhouette, value-only and on light/mid/dark backgrounds |
 | `analyze_style` | Recognises a sprite's style (outline type, shading, light direction, AA, dithering, palette, hue shift, size; label such as 8-bit / 16-bit / hi-bit / not clean pixel art) and lists the rules that govern each trait. Accepts .aseprite or plain images |
-| `cleanup_sprite` | Automatic clean-up of a rough, resized or noisy sprite: soft alpha, pixel-grid recovery (also non-integer upscales, blur, JPEG), colour merging, floating pixels, specks, outline gaps, pixel-perfect lines, even staircases, band breaking, outer AA. Style-aware, leaves dither alone; writes a new layer or file and reports what still needs a manual pass |
+| `cleanup_sprite` | Automatic clean-up of a rough, resized or noisy sprite: soft alpha, pixel-grid recovery (also non-integer upscales, blur, JPEG), colour merging, floating pixels, halo and outline gaps. By default it applies only fixes it is sure of (a few dozen pixels at most on a finished sprite; a few loose light pixels outside the outline are only likely, so they wait for `keep_details=false`); `keep_details=false` adds those, specks, spurs, L-corner doubles, staircases and thinning. Style-aware, leaves dither alone; writes a new layer or file and reports what still needs a manual pass. For fixes you want to judge one by one use `propose_fixes` / `apply_fixes` |
 | `draw_clean_line` | 1-px line with a clean staircase: `exact` (odd steps pushed to the ends or alternated evenly) or `snap` to 1:1 / 2:1 / 3:1... so every step is identical |
 | `draw_smooth_curve` | Bezier control points â†’ pixel-perfect curve whose step lengths change gradually |
 | `outline_sprite` | Outline a layer's shape: black (auto tinted near-black), colored, shaded or selective (sel-out) by light direction; outside or inside; optional separate layer |
@@ -315,6 +319,68 @@ Pixel-art technique knowledge and checks. Algorithms run in Python on the frame'
 | `recolor_lineart` | Coloured line art (darkest shade of each part), tinted near-black or one colour; outline only, inner only or all |
 | `pixel_art_guide` | Rules of thumb with numbers per topic: workflow, style, lineart, antialiasing, color, readability, dithering, perspective, cleanup, subpixel, animation (also served as `pixelart://guide/{topic}` resources) |
 
+### Pixel maps & region edits
+
+For small, exact edits that a model can check by eye. All of them take a layer (name or [index path](#layer-index-paths)) and a frame (starting at 1). The editing tools check everything first and then write once, so an invalid edit changes nothing.
+
+| Tool | Description |
+|------|-------------|
+| `read_pixel_map` | A region (up to 96x96 px, 90 colours) as a text grid, one character per pixel, with coordinate rulers, a legend and a palette line. Pass the palette line back as `palette` so colours keep their characters across calls |
+| `write_pixel_map` | Paint an edited grid back (`.` erases, the `keep` character leaves a pixel alone). Everything is validated first. Writes to the named layer, or to an edited copy on `new_layer` |
+| `view_region` | Zoomed nearest-neighbour view with coordinate ticks and an optional pixel grid; `compare` shows another layer or a PNG beside it |
+| `replace_colors_in_region` | Exact colour remap inside a box, or only inside the area connected to a seed pixel (`connected_from`) |
+| `paint_many` | A JSON list of up to 2000 ops (pixel, pixels, line, polyline, curve, polygon, fill) painted in one write with the clean-line primitives; the whole batch is checked on a copy first |
+
+### Clean-up proposals
+
+The agent decides what is damage; the server only finds candidates and applies the chosen ones.
+
+| Tool | Description |
+|------|-------------|
+| `list_elements` | Split a sprite into named elements (`silhouette`, `regions`, `boxes` or `points` mode) with an outlined, numbered picture. A name such as `silhouette-2` (default settings only) or a point `"x,y"` can limit the next two tools to one element |
+| `propose_fixes` | Runs the fix steps (`outline`, `jaggies`, `thinning`, `corners`, `doubles`, `halo`, `islands`, `specks`, `ragged`, `noise_texture`, `foreign_colours`) and returns numbered proposals with a reason, confidence, bounding box and pixel count, plus a before/after sheet. Never writes. Filters: `steps`, `region`, `element`, `min_confidence`, `limit` |
+| `apply_fixes` | Applies the proposals you accept (`all`, step names and/or ids such as `outline-2`; `reject` removes ids). `all` and step names take only fixes at confidence >= `min_confidence` (default 0.8) and only the first `limit` proposals (the ones `propose_fixes` showed; the count left out is reported); name an id (from 0.5 up) to apply a lower or later one. Refuses if the pixels or settings changed since `propose_fixes` (`source_hash`). Each fix is all-or-nothing; fixes that overlap an already accepted one are skipped and listed. The result goes to a new layer `<layer> fixed` just above its source; with `layer_name` only that source layer is hidden (without it, every other top-level layer is). An existing layer of that name is never replaced: the call fails, so a second run needs `in_place=true` on the result layer. `in_place=true` with `layer_name` overwrites that layer instead |
+
+#### Optional learned detector (off by default)
+
+`propose_fixes` can re-rank the rules' confidence with a small trained model. It is off unless the environment variable `ASEPRITE_MCP_DETECTOR` names a trained checkpoint (a `.pt` file written by `training/train.py`; checkpoints are git-ignored). It needs the `ai` extra (torch): `uv sync --extra ai` or `pip install "aseprite-mcp[ai]"`. When it is on, each proposal's reason ends with `[model 0.xx]`. The model learned from synthetic damage and is a weak signal on real art, so use it to order proposals, never to apply them blindly. If the variable points at a missing or unusable checkpoint, the tool returns an error instead of silently falling back.
+
+### Reference matching
+
+Both tools take a rough sprite and a finished reference: another layer of the same file (`reference_layer`) or any `.aseprite` / image file (`reference_file`). `region` and `reference_region` (`"x,y,w,h"`) limit either side.
+
+| Tool | Description |
+|------|-------------|
+| `compare_to_reference` | Never modifies anything. Returns a 0-100 `score` with sub-scores (outline, palette, silhouette, cleanliness, tone, detail), up to `max_differences` ranked differences (each with advice and boxes in sprite pixels), the material pairing and the finish metrics of both sprites, plus a side-by-side picture with the differences boxed and numbered |
+| `match_to_reference` | Pairs each material of the sprite (gold, skin, a gem hue...) with the most similar material of the reference and moves every tone to the reference tone at the same position in its ramp. Only colours change: positions, alpha and outlines stay, and materials without a match are left alone. Override the pairing with `mapping` (`{"metal": "skin", "white": "none"}` or `"metal:skin, white:none"`, ids from `compare_to_reference`'s `materials`). For an `.aseprite` file the result goes to a new layer (`<layer> matched`, or `output_layer`); `in_place=true` with `layer_name` overwrites. For an image a new `<name>_matched.png` (or `output`) is written. `dry_run` writes nothing |
+
+### Layer organisation
+
+For documents with many, badly named or duplicated layers.
+
+| Tool | Description |
+|------|-------------|
+| `layer_report` | JSON for every layer, bottom to top: index path, name, visibility, opacity, blend mode, bounding box, opaque pixels, colours, empty, exact duplicates, separate islands and whether the name is ambiguous |
+| `organize_layers` | One plan (JSON list of `group`, `move`, `rename`, `show`, `hide`, `delete` steps) applied as a single transaction. `dry_run` is **on** by default. It reports whether the visible picture stays identical and refuses to save otherwise unless `accept_visual_change=true`. `output` writes a new file and leaves the original alone. `delete` only removes empty layers unless the step has `"force": true` |
+| `split_layer` | Moves separate parts of one layer (found automatically, or given as `boxes`) onto their own layers, pixels and positions unchanged; the picture is checked to be identical before saving |
+
+#### Layer index paths
+
+Several layers can share a name, and Aseprite allows the same name in different groups. Wherever a tool takes a layer (most tools that read or write by layer, and every layer reference in `organize_layers` and `split_layer`) you can give an index path instead of a name: `#12` is the 12th layer of the sprite counted from the bottom, as stored in the file, and `#12/3` is the 3rd child of the group at `#12`. `layer_report` lists the path of every layer. An ambiguous name is refused with the candidates and their paths. A layer literally named `#7` is used only when no layer sits at that path.
+
+### Walkthrough: finish a rough sprite to match a finished one
+
+You have a rough sprite (say AI-generated) and one sprite of the same set that is finished by hand.
+
+1. **Get both into one file** (or keep two files). `import_image_as_layer` brings a PNG in as a layer, e.g. `rough` and `ref`. If the file is a mess, run `layer_report` first, then `split_layer` / `organize_layers` (dry run first) so each sprite has its own layer.
+2. **Measure the gap.** `compare_to_reference(filename, layer_name="rough", reference_layer="ref")`. Look at the picture and read the ranked differences: typically an outline that is not closed, art cut off by a straight edge, stray pixels, too many colours, small busy colour patches.
+3. **Remove damage.** `propose_fixes` on the `rough` layer, look at the sheet, then `apply_fixes` with the ids you trust. Use `list_elements` and `element=` to work on one part at a time: the first `apply_fixes` writes the new layer `rough fixed`; apply the next parts to it with `layer_name="rough fixed"` and `in_place=true` (a second non-in-place call fails because that layer exists). Use `rough fixed` as the sprite from here on.
+4. **Recolour onto the reference's ramps.** `match_to_reference(..., layer_name="rough fixed", reference_layer="ref", dry_run=true)`, check the pairing, correct it with `mapping`, then run it for real (new layer `rough fixed matched`).
+5. **Finish by hand where the tools stop.** `view_region` to inspect an area, `read_pixel_map` / `write_pixel_map` to redraw a few pixels, `replace_colors_in_region` for exact swaps and `paint_many` to close an outline or cut a natural silhouette. Pass a fresh `new_layer` to each of these, or they overwrite the layer you give them. Aim for what the reference shows: a closed dark outline, no cropped edges, one ramp per material, broad calm colour areas, no strays (see `pixel_art_guide("cleanup")`).
+6. **Check.** `compare_to_reference` again (the score should rise and the top differences should change), then `readability_preview` and `lint_pixel_art`.
+
+`cleanup_sprite`, `apply_fixes` and `match_to_reference` write a new layer by default and refuse to replace an existing one, so you can go back to the layer before. The pixel-edit tools in step 5 write to the layer you name unless you give `new_layer`.
+
 ### Scripting
 
 | Tool | Description |
@@ -330,6 +396,7 @@ Pixel-art technique knowledge and checks. Algorithms run in Python on the frame'
 4. **Look at your work**: `readability_preview` after each pass, `lint_pixel_art` to find mistakes, `analyze_palette` to keep the palette tight. Fix and repeat.
 5. **Shade with intent**: `adjust_hsl` for shadow layers, `apply_dither_gradient` for blends, `outline_cel` for readability.
 6. **Animate with the cel tools**: `propagate_cels`, then `tween_cel_positions_eased` / `oscillate_cel_positions`; verify with `render_onion_skin` and `compare_frames`; export with `export_tag`.
+7. **Finish rough or AI-made art**: see the [walkthrough](#walkthrough-finish-a-rough-sprite-to-match-a-finished-one): `compare_to_reference`, `propose_fixes` / `apply_fixes`, `match_to_reference`, then hand edits with the pixel-map tools.
 
 ## Docker Usage
 
@@ -392,3 +459,15 @@ If installed, the binary will be at `/opt/steamapps/common/Aseprite/aseprite` an
   }
 }
 ```
+
+### Environment
+
+| Variable | Meaning |
+|----------|---------|
+| `ASEPRITE_PATH` | Aseprite executable (default: `aseprite` on the PATH). May be set in `.env` in the repo root |
+| `ASEPRITE_USER_FOLDER` | Aseprite's user folder for batch runs. Normally leave it unset, see below |
+| `ASEPRITE_MCP_DETECTOR` | Optional trained detector checkpoint for `propose_fixes` (off by default, see [Optional learned detector](#optional-learned-detector-off-by-default)) |
+
+#### Private Aseprite user folder
+
+Every server process runs Aseprite in batch mode with its own temporary user folder (`aseprite-mcp-*` in the system temp directory, removed when the server exits), not `~/.config/aseprite`. Batch runs therefore do not load the extensions you installed in Aseprite (whose start-up scripts could change files), do not overwrite the session data of an Aseprite window you have open, and two servers running at once do not interfere. Set `ASEPRITE_USER_FOLDER` to use a fixed folder instead; then it is used as it is and is shared by every run that sets it.

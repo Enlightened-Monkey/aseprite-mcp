@@ -5,11 +5,13 @@ aseprite_mcp.pixelart.draw and writes the layer back (the layer is created
 when missing).
 """
 import json
+import os
 
 import numpy as np
 
 from .. import mcp
 from ..core import pixels
+from ..core.commands import missing
 from ..pixelart import cleanup as CL
 from ..pixelart import draw as D
 from ..pixelart import lint as L
@@ -17,8 +19,9 @@ from ..pixelart.color import hex_to_rgb, rgb_to_hex
 
 
 def _layer_image(filename: str, layer: str, frame: int) -> np.ndarray:
-    if layer not in pixels.list_layers(filename):
-        pixels.add_layer(filename, layer)
+    if not os.path.exists(filename):
+        raise ValueError(missing(filename))
+    pixels.ensure_layer(filename, layer)
     return pixels.read_image(filename, frame, layer)
 
 
@@ -262,6 +265,8 @@ async def dither_fill(
 
 
 def _targets(filename: str, layer_name: str, frames: str):
+    if not os.path.exists(filename):
+        raise ValueError(missing(filename))
     layers = [layer_name] if layer_name else pixels.list_layers(filename)
     return layers, pixels.parse_frames(filename, frames)
 

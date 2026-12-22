@@ -13,7 +13,8 @@ from mcp.server.fastmcp import Image
 
 from .. import mcp
 from ..core import pixels
-from ..core.commands import reject_traversal
+from ..core.params import ListText
+from ..core.commands import reject_traversal, missing
 from ..pixelart import color as C
 from ..pixelart import lint as L
 from ..pixelart import render
@@ -51,11 +52,12 @@ async def lint_pixel_art(
     filename: str,
     frame_index: int = 1,
     layer_name: str = "",
-    checks: str = "",
-    line_colors: str = "",
+    checks: ListText = "",
+    line_colors: ListText = "",
     overlay_path: str = "",
     max_pixels: int = 40,
     respect_style: bool = False,
+    detail: str = "auto",
 ):
     """Check a frame for common pixel-art mistakes and show where they are.
 
@@ -87,11 +89,18 @@ async def lint_pixel_art(
             findings that are part of it: pure black in a black-outline
             style, dither on a large deliberately dithered sprite, light
             edge pixels of a selective outline
+        detail: "summary" = per rule the count, the number of places and the
+            worst 5 places (x, y, pixels, box); "full" = every issue with its
+            pixel list (up to max_pixels); "auto" (default) = full unless that
+            report would exceed 4 KB, then summary. Every coordinate is an
+            opaque pixel of the sprite.
 
     Returns:
         JSON report (pixel coordinates are sprite x,y) and an overlay image
         with each flagged pixel boxed (colour per check).
     """
+    if detail not in ("auto", "summary", "full"):
+        return "Invalid detail: use auto, summary or full"
     try:
         img = pixels.read_image(filename, frame_index, layer_name)
         scale = L.detect_scale(img)
@@ -119,6 +128,9 @@ async def lint_pixel_art(
             "count": len(i["pixels"]), "pixels": i["pixels"][:max(0, max_pixels)],
         } for i in issues],
     }
+    if detail == "summary" or (detail == "auto" and len(json.dumps(report)) > 4096):
+        report["issues"] = L.summarize(issues)
+        report["detail"] = 'summary; detail="full" lists the pixels of every issue'
     if scale > 1:
         report["note"] = f"Image is pixel art upscaled {scale}x; analysed at 1x (coordinates are 1x)."
     if skipped:
@@ -304,19 +316,21 @@ def guide_resource(topic: str) -> str:
 _ASE_EXT = (".aseprite", ".ase")
 
 
-def _load_any(filename: str, frame_index: int, layer_name: str, remove_background: bool):
+def _load_any(filename: str, frame_index: int, layer_name: str, remove_background: bool, force_background: bool = False):
     """Pixels from an Aseprite file or a plain image (png/gif/jpg/bmp/webp).
 
     For plain images without transparency whose four corners share one
-    colour, that colour is treated as the background and made transparent
-    (when remove_background is true).
+    colour, that colour is made transparent by flood fill from the border
+    (when remove_background is true), unless it covers more than 60% and meets
+    art at the border, or over 90% (force_background clears it regardless).
     """
     if filename.lower().endswith(_ASE_EXT):
         return pixels.read_image(filename, frame_index, layer_name), None
     if not os.path.exists(filename):
-        raise ValueError(f"File {filename} not found")
+        raise ValueError(missing(filename))
     from PIL import Image as PILImage
     import numpy as np
+    from ..pixelart.cleanup import remove_border_background
     with PILImage.open(filename) as im:
         try:
             im.seek(max(0, frame_index - 1))
@@ -324,12 +338,8 @@ def _load_any(filename: str, frame_index: int, layer_name: str, remove_backgroun
             raise ValueError("Frame index out of range") from None
         arr = np.array(im.convert("RGBA"))
     note = None
-    if remove_background and (arr[..., 3] == 255).all():
-        corners = {tuple(arr[0, 0]), tuple(arr[0, -1]), tuple(arr[-1, 0]), tuple(arr[-1, -1])}
-        if len(corners) == 1:
-            bg = arr[0, 0].copy()
-            arr[(arr == bg).all(axis=-1)] = 0
-            note = f"Background colour {C.rgb_to_hex(bg)} (all four corners) made transparent."
+    if remove_background:
+        arr, note = remove_border_background(arr, force=force_background)
     return arr, note
 
 
@@ -339,6 +349,7 @@ async def analyze_style(
     frame_index: int = 1,
     layer_name: str = "",
     remove_background: bool = True,
+    force_background: bool = False,
 ) -> str:
     """Recognise a sprite's pixel-art style and file it under the matching rules.
 
@@ -359,12 +370,17 @@ async def analyze_style(
         frame_index: Frame to analyse, starting at 1
         layer_name: Analyse only this layer (Aseprite files only)
         remove_background: For opaque images, treat a colour shared by all
-            four corners as background (default true)
+            four corners as background and clear it by flood fill from the
+            border (default true; kept, with a note, above 60% coverage when
+            the art meets the canvas edge, or above 90%)
+        force_background: Clear that colour even above those limits (use it
+            when the colour is a backdrop: a sprite standing on the bottom
+            row, or a small sprite on a big canvas)
     """
     from ..pixelart.style import analyze_style as _analyze
 
     try:
-        img, note = _load_any(filename, frame_index, layer_name, remove_background)
+        img, note = _load_any(filename, frame_index, layer_name, remove_background, force_background)
     except ValueError as e:
         return f"Failed to analyse style: {e}"
     profile = _analyze(img)
@@ -379,12 +395,14 @@ async def cleanup_sprite(
     frame_index: int = 1,
     layer_name: str = "",
     output: str = "",
-    steps: str = "",
+    steps: ListText = "",
     max_colors: int = 0,
     keep_details: bool = True,
-    line_colors: str = "",
+    line_colors: ListText = "",
     in_place: bool = False,
     remove_background: bool = True,
+    force_background: bool = False,
+    overwrite: bool = False,
 ):
     """Finish a rough, resized or noisy sprite: the automatic clean-up pass.
 
@@ -394,48 +412,71 @@ async def cleanup_sprite(
     - alpha: semi-transparent edge pixels become fully opaque or clear
     - grid: art that was upscaled - also by non-integer factors, blurred or
       saved as JPEG - is resampled back to its true pixel grid
-    - palette: near-identical colours merge; far too many colours (blur,
-      JPEG) are reduced to a size-appropriate budget
-    - orphans: pixels floating alone in transparency are deleted
-    - speckles: single noise pixels take the surrounding colour (distinct
-      single pixels such as pupils or shines are kept and listed for review)
-    - outline: gaps in a single dark contour are closed
-    - corners: pixel-perfect pass on line colours (L-corner doubles removed)
-    - jaggies: line staircases get an even rhythm (end points stay put)
-    - banding: strips that copy a staircase step for step are shortened to
-      about half a step from the corner
-    - outer_aa: light pixels outside the outline are removed (skipped for a
-      selective outline)
-    Dithered areas are never touched by the pixel-level fixes. On clean,
-    professional sprites the pass changes ~1% of pixels visibly.
+    - palette: scattered near-identical colours merge (touching, rare, never
+      two big dark areas); blurred/JPEG input is reduced to a size budget
+    - islands: pixels floating alone in transparency are deleted
+    - halo: half-transparent pixels and a 1-px fringe along the outline are
+      removed, only when most of the fringe touches outline that has art behind
+      it; a light blade, horn, finger or wing tip is never taken
+    - outline: gaps in a dark contour are closed (never inside the sprite:
+      eyes, nostrils and mouths are left alone)
+    - specks: single noise pixels in a calm region take the surrounding colour
+      (distinct pixels such as pupils, shines and rivets are kept: a speck with
+      a similar speck within 40 px is never touched automatically)
+    - ragged: 1-px spurs, notches and pinholes on a region boundary
+    - corners: L-corner doubles of a contour are removed
+    - jaggies: line staircases get an even rhythm (end points stay put; straight
+      isometric lines with 2:1 or 3:1 runs are left alone)
+    - thinning: 2-px parts of a 1-px contour are thinned
+    - banding: an anti-aliasing strip that follows a line step for step
+    The first group (through outline) runs by default and applies only fixes
+    the analysis is sure of (confidence >= 0.8); on a finished sprite it
+    changes next to nothing. keep_details=false (thorough mode) adds specks,
+    corners, jaggies and strict thinning at confidence >= 0.75. ragged and
+    banding, the wide halo, loose thinning and doubled outlines stay below
+    that bar: they are never applied automatically, even when named in
+    `steps`; propose_fixes offers them (with a reason) for you to apply.
+    Dithered areas are never touched by the pixel-level fixes.
     Afterwards it lints the result and lists what still needs a human eye
     (pillow shading, remaining jaggies, readability) - fix those by hand.
 
     Output: for an Aseprite file of unchanged size, the result goes to a new
-    layer "<layer> clean" (or "clean") and the other layers are hidden; with
-    in_place=true and a layer_name, that layer is overwritten. When the size
+    layer "<layer> clean" (or "clean") directly above the source, which is
+    hidden (without layer_name every other layer is hidden; other frames are
+    copied over unchanged). That name must be free: a second call fails until
+    you rename or delete the layer. With in_place=true and a layer_name, that
+    layer is overwritten. When the size
     changes (grid recovered) or the input is an image, a new .aseprite (or
     .png when output ends with .png) is written to `output`, default
-    "<name>_clean.aseprite" next to the input.
+    "<name>_clean.aseprite" next to the input. An existing output file is
+    never overwritten unless overwrite=true.
 
     Args:
         filename: .aseprite file or image (png, gif, jpg, bmp, webp)
         frame_index: Frame to clean, starting at 1
         layer_name: Clean only this layer (default: the visible composite)
         output: Output path for a new file (see above)
-        steps: Comma-separated subset of: alpha, grid, palette, orphans,
-            speckles, outline, corners, jaggies, banding, outer_aa (default: all)
-        max_colors: 0 = automatic (blurred/resampled input is reduced to a
-            size budget; clean art keeps its palette apart from invisible
+        steps: Comma-separated subset of: alpha, grid, palette, islands, halo,
+            outline, specks, ragged, corners, jaggies, thinning, banding (default: up to
+            outline; plus specks, corners, jaggies, thinning with keep_details=false)
+        max_colors: 0 = automatic (measurably blurred/JPEG input is reduced to
+            a size budget; clean art keeps its palette apart from invisible
             near-duplicates), -1 = keep colour count, N = reduce to N colours
-        keep_details: Default true: automatic fixes on the outline and noise
-            only; inner line art, textures, particles (snow, stars) and
-            high-contrast single pixels are kept and reported. False: fix
-            inner lines and recolour all specks too.
-        line_colors: Comma-separated hex colours that are lines (default: auto)
+        keep_details: Default true: only the sure fixes on the outline and
+            stray pixels; inner line art, textures, particles (snow, stars) and
+            high-contrast single pixels are kept and reported. False (thorough):
+            also specks, corners, jaggies and strict thinning (confidence >= 0.75).
+        line_colors: Comma-separated hex colours that are lines, for the
+            remaining-issues lint (default: auto)
         in_place: Overwrite layer_name instead of adding a layer
         remove_background: For opaque images, make a colour shared by all
-            four corners transparent (default true)
+            four corners transparent by flood fill from the border (default
+            true; kept, with a note, above 60% coverage when the art meets the
+            canvas edge, or above 90%)
+        force_background: Clear that colour even above those limits (use it
+            when the colour is a backdrop: a sprite standing on the bottom
+            row, or a small sprite on a big canvas)
+        overwrite: Allow replacing an existing output file (default false)
 
     Returns:
         JSON log of every change, the style profile label, remaining lint
@@ -446,10 +487,10 @@ async def cleanup_sprite(
     from ..pixelart.style import analyze_style as _analyze
 
     try:
-        img, note = _load_any(filename, frame_index, layer_name, remove_background)
+        img, note = _load_any(filename, frame_index, layer_name, remove_background, force_background)
         style = _analyze(img)
         clean, log = CL.cleanup(
-            img, _split(steps) or CL.STEPS, max_colors, keep_details, _split(line_colors), style)
+            img, _split(steps) or None, max_colors, keep_details, style)
     except ValueError as e:
         return f"Failed to clean up: {e}"
 
@@ -464,15 +505,22 @@ async def cleanup_sprite(
                 target = layer_name
             else:
                 target = f"{layer_name} clean" if layer_name else "clean"
-                pixels.add_layer(filename, target)
-            pixels.write_image(filename, target, frame_index, clean)
-            hidden = [] if in_place else pixels.hide_layers_except(filename, target)
+            if in_place:
+                pixels.write_image(filename, target, frame_index, clean, expect=img)
+                hidden, res = [], None
+            else:   # exclusive: a second run never replaces the first result or a layer of that name
+                res = pixels.write_result_layer(filename, target, frame_index, clean, layer_name)
+                hidden = res["hidden"]
             where = {"file": filename, "layer": target, "hidden_layers": hidden}
+            if res:
+                where.update(path=res["path"], note=pixels.result_note(res["path"]))
         else:
             out = output or f"{base}_clean.aseprite"
             err = reject_traversal(out)
             if err:
                 return err
+            if os.path.exists(out) and not overwrite:
+                return f"Failed to save clean-up: {out} already exists; give another output path or overwrite=true"
             if out.lower().endswith(".png"):
                 pixels.save_png(clean, out)
             else:
@@ -496,6 +544,8 @@ async def cleanup_sprite(
     }
     if note:
         report["note"] = note
+    if log.get("notes"):
+        report["notes"] = log["notes"]
     if remaining:
         report["next"] = ("Automatic fixes are done. Review remaining_issues with lint_pixel_art on the "
                           "output and fix them by hand, then check readability_preview.")

@@ -1,7 +1,8 @@
 import os
-from ..core.commands import AsepriteCommand, lua_escape
-from ..core.lua import FIND_LAYER
+from ..core.commands import AsepriteCommand, lua_escape, missing
+from ..core.lua import FLATTEN_VISIBLE
 from .. import mcp
+from ._lua import FIND_LAYER, layer_note
 
 _BLEND_MODES = {
     "normal": "BlendMode.NORMAL",
@@ -35,7 +36,7 @@ async def delete_layer(filename: str, layer_name: str) -> str:
         layer_name: Name of the layer to delete
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     safe_layer = lua_escape(layer_name)
     script = f"""
@@ -43,13 +44,19 @@ async def delete_layer(filename: str, layer_name: str) -> str:
     local spr = app.activeSprite
     if not spr then print("ERROR:No active sprite") return end
 
-    local target = find_layer(spr, "{safe_layer}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
     if #spr.layers <= 1 then print("ERROR:Cannot delete the only layer") return end
 
+    local children = 0
+    local function count(layers)
+        for _, l in ipairs(layers) do children = children + 1 if l.isGroup then count(l.layers) end end
+    end
+    if target.isGroup then count(target.layers) end
     app.transaction(function()
         spr:deleteLayer(target)
     end)
+    print("CHILDREN:" .. children)
 
     spr:saveAs(spr.filename)
     print("OK")
@@ -57,7 +64,9 @@ async def delete_layer(filename: str, layer_name: str) -> str:
 
     success, output = AsepriteCommand.execute_lua_script_checked(script, filename)
     if success:
-        return f"Layer '{layer_name}' deleted from {filename}"
+        n = next((int(x[9:]) for x in output.splitlines() if x.startswith("CHILDREN:")), 0)
+        gone = f" together with the {n} layer{'s' if n != 1 else ''} inside it" if n else ""
+        return f"Layer '{layer_name}' deleted{gone} from {filename}"
     return f"Failed to delete layer: {output}"
 
 
@@ -71,7 +80,7 @@ async def rename_layer(filename: str, layer_name: str, new_name: str) -> str:
         new_name: New layer name
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if not new_name:
         return "New name cannot be empty"
 
@@ -82,12 +91,13 @@ async def rename_layer(filename: str, layer_name: str, new_name: str) -> str:
     local spr = app.activeSprite
     if not spr then print("ERROR:No active sprite") return end
 
-    local target = find_layer(spr, "{safe_layer}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
 
     app.transaction(function()
         target.name = "{safe_new}"
     end)
+    note_layer(target)
 
     spr:saveAs(spr.filename)
     print("OK")
@@ -95,7 +105,7 @@ async def rename_layer(filename: str, layer_name: str, new_name: str) -> str:
 
     success, output = AsepriteCommand.execute_lua_script_checked(script, filename)
     if success:
-        return f"Layer '{layer_name}' renamed to '{new_name}' in {filename}"
+        return f"Layer '{layer_name}' renamed to '{new_name}' in {filename}." + layer_note(output)
     return f"Failed to rename layer: {output}"
 
 
@@ -117,7 +127,7 @@ async def duplicate_layer(
             "group/subgroup" path (default: directly above the source)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     final_name = new_name or f"{layer_name} copy"
     safe_layer = lua_escape(layer_name)
@@ -128,34 +138,38 @@ async def duplicate_layer(
     local spr = app.activeSprite
     if not spr then print("ERROR:No active sprite") return end
 
-    local src = find_layer(spr, "{safe_layer}")
-    if not src then print("ERROR:Layer not found") return end
+    local src, why = find_pixel_layer(spr, "{safe_layer}")
+    if not src then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
+    if src.isGroup then print("ERROR:Layer is a group: " .. src.name) return end
 
-    local parent = nil
+    local parent, why = nil
     if "{safe_group}" ~= "" then
-        parent = find_layer(spr, "{safe_group}")
-        if not parent then print("ERROR:Group not found") return end
+        parent, why = find_layer(spr, "{safe_group}")
+        if not parent then print("ERROR:" .. (why or "Group not found")) return end
         if not parent.isGroup then print("ERROR:Target is not a group") return end
     end
 
+    local copy
     app.transaction(function()
-        local copy = spr:newLayer()
+        copy = spr:newLayer()
         copy.name = "{safe_new}"
         copy.opacity = src.opacity
         copy.blendMode = src.blendMode
         if parent then
             copy.parent = parent
         else
+            copy.parent = src.parent
             copy.stackIndex = src.stackIndex + 1
         end
         for _, frame in ipairs(spr.frames) do
             local cel = src:cel(frame)
             if cel then
                 local c = spr:newCel(copy, frame, cel.image:clone(), cel.position)
-                c.opacity = cel.opacity
+                c.opacity, c.zIndex = cel.opacity, cel.zIndex
             end
         end
     end)
+    note_layer(copy)
 
     spr:saveAs(spr.filename)
     print("OK")
@@ -164,7 +178,7 @@ async def duplicate_layer(
     success, output = AsepriteCommand.execute_lua_script_checked(script, filename)
     if success:
         location = f" inside group '{group}'" if group else ""
-        return f"Layer '{layer_name}' duplicated as '{final_name}'{location} in {filename}"
+        return f"Layer '{layer_name}' duplicated as '{final_name}'{location} in {filename}." + layer_note(output)
     return f"Failed to duplicate layer: {output}"
 
 
@@ -178,7 +192,7 @@ async def reorder_layer(filename: str, layer_name: str, position: int) -> str:
         position: Target stack position, 1-based where 1 is the bottom layer
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
     if position < 1:
         return "Position must be >= 1"
 
@@ -188,8 +202,8 @@ async def reorder_layer(filename: str, layer_name: str, position: int) -> str:
     local spr = app.activeSprite
     if not spr then print("ERROR:No active sprite") return end
 
-    local target = find_layer(spr, "{safe_layer}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
     if {position} > #spr.layers then print("ERROR:Position out of range") return end
 
     app.transaction(function()
@@ -219,7 +233,7 @@ async def set_layer_blend_mode(filename: str, layer_name: str, mode: str) -> str
             color, luminosity
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     blend = _BLEND_MODES.get(mode.lower())
     if blend is None:
@@ -231,8 +245,8 @@ async def set_layer_blend_mode(filename: str, layer_name: str, mode: str) -> str
     local spr = app.activeSprite
     if not spr then print("ERROR:No active sprite") return end
 
-    local target = find_layer(spr, "{safe_layer}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
 
     app.transaction(function()
         target.blendMode = {blend}
@@ -257,7 +271,7 @@ async def merge_layer_down(filename: str, layer_name: str) -> str:
         layer_name: Layer to merge down (must not be the bottom layer)
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
     safe_layer = lua_escape(layer_name)
     script = f"""
@@ -265,9 +279,13 @@ async def merge_layer_down(filename: str, layer_name: str) -> str:
     local spr = app.activeSprite
     if not spr then print("ERROR:No active sprite") return end
 
-    local target = find_layer(spr, "{safe_layer}")
-    if not target then print("ERROR:Layer not found") return end
+    local target, why = find_layer(spr, "{safe_layer}")
+    if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer}"))) return end
     if target.stackIndex <= 1 then print("ERROR:Layer is the bottom layer; nothing to merge into") return end
+    local below = (target.parent == spr and spr.layers or target.parent.layers)[target.stackIndex - 1]
+    if below.isTilemap or target.isTilemap then
+        print("ERROR:A tilemap layer cannot be merged (" .. (target.isTilemap and target or below).name .. " is a tilemap layer)") return
+    end
 
     app.activeLayer = target
     app.command.MergeDownLayer()
@@ -284,20 +302,20 @@ async def merge_layer_down(filename: str, layer_name: str) -> str:
 
 @mcp.tool()
 async def flatten_sprite(filename: str) -> str:
-    """Flatten all layers into a single layer.
+    """Flatten the visible layers into a single layer; hidden layers and hidden groups are dropped.
 
     Args:
         filename: Aseprite file to modify
     """
     if not os.path.exists(filename):
-        return f"File {filename} not found"
+        return missing(filename)
 
-    script = """
+    script = FLATTEN_VISIBLE + """
     local spr = app.activeSprite
     if not spr then print("ERROR:No active sprite") return end
 
     app.transaction(function()
-        spr:flatten()
+        flatten_visible(spr)
     end)
 
     spr:saveAs(spr.filename)
