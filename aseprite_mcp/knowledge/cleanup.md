@@ -76,6 +76,9 @@ When a feature won't read (a smile, a pose, a held object), make 2-4 variants on
 | Colour | Within budget? Hue-shifted ramps? No near-duplicates or pure black? |
 | Readability | Does it pass the 1x, blur, value and blind-read checks? |
 
+## Strict check
+`inspect_pixels` finds the faults a human pixel artist sees at once, with exact pixels: `double_outline` (a 2-3 px dark contour, or two outlines side by side where objects touch), `doubled_pixel` (L-corners and 2x2 knots that thicken a line), `jaggy` (a run that breaks its neighbours' rhythm), `stray_pixel` (a mid-tone that matches no neighbour in hue, not just in brightness) and `outline_gap`. `fix` findings are certain: repair every one. `look` findings need an eye. `pass` means no `fix`. The enlarged picture (`output_path`) numbers each finding; open it and repair region by region. With `reference` it also gives the finished sprite's own rate, to show what is normal. A sprite is not finished while it fails, and a similarity score from `compare_to_reference` proves nothing about it. Where the sprite has straight receding edges, `check_perspective` must pass as well (see `construction`).
+
 ## Automatic pass
 Run `cleanup_sprite` first on any rough, resized or noisy sprite. It recovers the pixel grid, merges near-duplicate colours, removes floating pixels and the fringe outside the outline (a leftover tint colour and half-transparent pixels; a few loose light pixels there need `keep_details=false`) and closes outline gaps; with `keep_details=false` it also fixes those, specks, spurs, L-corner doubles, line staircases and thickened contour parts. It keeps style traits it recognises and never touches dithered areas. Everything it cannot judge (pillow shading, readability) is listed for a manual pass. See the `style` topic.
 
@@ -87,10 +90,10 @@ Clean-up ends when the sprite passes these checks, in this order of importance:
 4. **Broad, calm clusters.** Fewer, larger colour areas read better than many small patches. Turn busy texture (many tiny coins, scales or noise) into a few clear shapes sitting on calm bands of the base colour.
 5. **No strays.** No lone pixels in the open, no halo or half-transparent pixels outside the outline, no one-pixel spurs on a boundary, no pinholes inside a fill.
 
-Judge by looking: view the sprite at 1x and at 4-5x, and boxed differences from `compare_to_reference` show where to look first. Numbers (score, dark share of the edge) tell you whether a pass helped, not whether it is good.
+Judge by looking: view the sprite at 1x and at 4-5x, and boxed differences from `compare_to_reference` show where to look first. Numbers (score, dark share of the edge) tell you whether a pass helped, not whether it is good. The pass criterion is the strict check: no `fix` finding from `inspect_pixels`.
 
 ## Choosing the clean-up tool
-- Unsure what is wrong: `compare_to_reference` against a finished sprite, or `lint_pixel_art` and `analyze_style` without one.
+- Unsure what is wrong: `inspect_pixels` (exact faults, with `reference` for the normal rate), `compare_to_reference` against a finished sprite, or `lint_pixel_art` and `analyze_style` without one.
 - Obvious damage everywhere (specks, halo, floating pixels, small outline gaps): `cleanup_sprite`. Its default pass is cautious and changes next to nothing on art that is already clean.
 - Damage you want to approve one by one, or only in one part: `propose_fixes` (optionally with `element` or `region`), then `apply_fixes` with the accepted ids. Reject a proposal that touches a deliberate detail such as an eye or a glint.
 - Wrong colours: `match_to_reference`. Run it after the damage is removed so stray tones do not skew the ramps.
@@ -98,4 +101,4 @@ Judge by looking: view the sprite at 1x and at 4-5x, and boxed differences from 
 - Several layers or sprites in one file: `layer_report` and `split_layer` first, so each fix targets one sprite.
 
 ## Tools in this MCP
-`analyze_structure`, `cleanup_sprite`, `analyze_style`, `lint_pixel_art` (orphans, doubles, jaggies, banding, pillow shading, colour count), `readability_preview`, `move_region`, `copy_region`, `erase_region`, `erase_color`, `draw_pixels`, `rotate_layer`, `flip_layer`, `import_image_as_layer`, `quantize_to_palette`, `duplicate_layer`, `set_layer_visibility`, `set_layer_opacity`, `adjust_hsl`, `get_color_stats`, `analyze_palette`, `compare_to_reference`, `match_to_reference`, `list_elements`, `propose_fixes`, `apply_fixes`, `view_region`, `read_pixel_map`, `write_pixel_map`, `replace_colors_in_region`, `paint_many`, `layer_report`, `split_layer`.
+`inspect_pixels`, `check_perspective`, `analyze_structure`, `cleanup_sprite`, `analyze_style`, `lint_pixel_art` (orphans, doubles, jaggies, banding, pillow shading, colour count), `readability_preview`, `move_region`, `copy_region`, `erase_region`, `erase_color`, `draw_pixels`, `rotate_layer`, `flip_layer`, `import_image_as_layer`, `quantize_to_palette`, `duplicate_layer`, `set_layer_visibility`, `set_layer_opacity`, `adjust_hsl`, `get_color_stats`, `analyze_palette`, `compare_to_reference`, `match_to_reference`, `list_elements`, `propose_fixes`, `apply_fixes`, `view_region`, `read_pixel_map`, `write_pixel_map`, `replace_colors_in_region`, `paint_many`, `layer_report`, `split_layer`.

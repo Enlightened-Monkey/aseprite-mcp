@@ -68,6 +68,7 @@ def _free_port():
 PORT = _free_port()
 BODY = [[0, 0, "#d04648"], [1, 0, "#d04648"], [0, 1, "#d04648"]]
 BOX = {"x": 2, "y": 2, "w": 12, "h": 12}
+BLOCK = {"kind": "cylinder", "name": "b", "radius": 6, "height": 8, "color": "#8A5A32"}
 
 ARGS = {
     # canvas, layers, frames
@@ -244,6 +245,19 @@ ARGS = {
     "apply_fixes": {"filename": "{F}", "source_hash": "{HASH}", "accept": "all"},
     "compare_to_reference": {"filename": "{F}", "layer_name": "arm", "reference_layer": "body"},
     "match_to_reference": {"filename": "{F}", "layer_name": "arm", "reference_layer": "body", "dry_run": True},
+    # strict check, perspective, solids
+    "inspect_pixels": {"filename": "{F}", "layer_name": "body"},
+    "recognize_perspective": {"filename": "{F}", "layer_name": "body"},
+    "check_perspective": {"filename": "{F}", "camera": "iso", "layer_name": "body"},
+    "draw_perspective_guides": {"filename": "{F}", "camera": "iso", "points": [[10, 10]]},
+    "block_out": {"filename": "{F}", "camera": "iso", "solids": [BLOCK]},
+    "draw_on_face": {"filename": "{F}", "camera": "iso", "solid": BLOCK, "face": "side", "origin": "16,26",
+                     "marks": [{"type": "planks", "n": 2, "dir": "u", "color": "#2A1B22"}]},
+    # whole picture
+    "value_study": {"filename": "{F}", "references": ["{D}/in.png"]},
+    "check_composition": {"filename": "{F}", "subject": ["body"], "overlays": [{"name": "title", "x": 0, "y": 0, "w": 8, "h": 8}]},
+    "preview_crops": {"filename": "{F}", "view": "16x16", "sizes": ["24x16"], "overlays": [{"image": "{D}/in.png", "x": 1, "y": 1}]},
+    "compare_versions": {"before": "{F}", "after": "{F}", "locked": ["body"]},
     # native effects
     "adjust_hsl_native": {"filename": "{F}", "layer_name": "body", "hue": 20},
     "adjust_brightness_contrast": {"filename": "{F}", "layer_name": "body", "brightness": 10},

@@ -9,6 +9,8 @@ import tempfile
 
 import dotenv
 
+from . import lockguard
+
 _ENV_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".env"))
 dotenv.load_dotenv(dotenv_path=_ENV_PATH)
 
@@ -139,15 +141,20 @@ class AsepriteCommand:
         Returns:
             tuple: (success, output) where success is a boolean and output is the command output
         """
-        try:
-            cmd = [os.getenv('ASEPRITE_PATH', 'aseprite')] + args
-            result = subprocess.run(cmd, check=True, capture_output=True, text=True, env=aseprite_env())
-            why = failed_save(result.stdout + result.stderr)
-            return (False, why) if why else (True, _take_notes(result.stdout))
-        except subprocess.CalledProcessError as e:
-            # a Lua error() exits non-zero and is printed on stdout as "<script>.lua:<line>: <message>"
-            lua = re.search(r"\.lua:\d+: (.+)", e.stdout or "")
-            return False, e.stderr or (lua.group(1).strip() if lua else e.stdout)
+        with lockguard.around_run(args) as run:
+            if run.refusal:
+                return False, run.refusal
+            try:
+                cmd = [os.getenv('ASEPRITE_PATH', 'aseprite')] + run.args
+                result = subprocess.run(cmd, check=True, capture_output=True, text=True, env=aseprite_env())
+                why, stdout = run.done(result.stdout)
+                why = why or failed_save(stdout + run.shown(result.stderr))
+                return (False, why) if why else (True, _take_notes(stdout))
+            except subprocess.CalledProcessError as e:
+                # a Lua error() exits non-zero and is printed on stdout as "<script>.lua:<line>: <message>"
+                why, stdout = run.done(e.stdout or "", killed=max(0, -e.returncode))
+                lua = re.search(r"\.lua:\d+: (.+)", stdout)
+                return False, why or run.shown(e.stderr) or (lua.group(1).strip() if lua else stdout)
     
     @staticmethod
     def execute_lua_script(script_content, filename=None):

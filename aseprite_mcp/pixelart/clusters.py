@@ -34,26 +34,35 @@ def _label(grid: np.ndarray, conn8: bool = False) -> tuple[np.ndarray, np.ndarra
     Returns (label per cell, -1 where ignored; size per label).
     """
     h, w = grid.shape
-    g = grid.tolist()
-    lab = [[-1] * w for _ in range(h)]
-    sizes, nbrs = [], (_N8 if conn8 else _N4)
-    for y0, x0 in zip(*np.nonzero(grid >= 0)):
-        y0, x0 = int(y0), int(x0)
-        if lab[y0][x0] >= 0:
-            continue
-        v, n = g[y0][x0], len(sizes)
-        lab[y0][x0] = n
-        stack, count = [(y0, x0)], 0
-        while stack:
-            y, x = stack.pop()
-            count += 1
-            for dx, dy in nbrs:
-                yy, xx = y + dy, x + dx
-                if 0 <= yy < h and 0 <= xx < w and lab[yy][xx] < 0 and g[yy][xx] == v:
-                    lab[yy][xx] = n
-                    stack.append((yy, xx))
-        sizes.append(count)
-    return np.array(lab, dtype=np.int32).reshape(h, w), np.array(sizes, dtype=np.int64)
+    if not grid.size:
+        return np.full((h, w), -1, np.int32), np.zeros(0, np.int64)
+    start = np.ones((h, w), bool)                        # join whole runs of a row, not single pixels (big pictures)
+    start[:, 1:] = grid[:, 1:] != grid[:, :-1]
+    run = np.cumsum(start.ravel()).reshape(h, w) - 1
+    n = int(run[-1, -1]) + 1
+    pairs = []
+    for dx in ((-1, 0, 1) if conn8 else (0,)):           # a run and those it touches in the row above
+        here, up = (slice(None), slice(max(dx, 0), w + min(dx, 0))), (slice(None), slice(max(-dx, 0), w + min(-dx, 0)))
+        low, high = grid[1:][here], grid[:-1][up]
+        same = (low == high) & (low >= 0)
+        pairs.append(run[1:][here][same] * n + run[:-1][up][same])
+    root = list(range(n))
+    for pair in np.unique(np.concatenate(pairs)).tolist():
+        i, j = divmod(pair, n)
+        while root[i] != i:
+            root[i] = i = root[root[i]]
+        while root[j] != j:
+            root[j] = j = root[root[j]]
+        if i != j:
+            root[max(i, j)] = min(i, j)                  # the root stays the first run, so labels follow reading order
+    for i in range(n):
+        root[i] = root[root[i]]
+    root = np.array(root)
+    used = grid.ravel()[np.flatnonzero(start.ravel())] >= 0
+    first = used & (root == np.arange(n))
+    number = np.where(used, (np.cumsum(first) - 1)[root], -1)
+    lab = number[run].astype(np.int32)
+    return lab, np.bincount(lab[lab >= 0], minlength=int(first.sum())).astype(np.int64)
 
 
 def _near(mask: np.ndarray, conn8: bool = False) -> np.ndarray:

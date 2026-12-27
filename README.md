@@ -2,7 +2,7 @@
 
 A Python MCP server that gives AI assistants full control over [Aseprite](https://www.aseprite.org/) for creating pixel art and animated sprites.
 
-**164 tools** — canvas, drawing, layers, animation, palettes, effects, slices, tilemaps, exports, visual-feedback/analysis tools, pixel-art linting and style analysis, a finishing toolkit (review-and-apply clean-up fixes, matching a rough sprite to a finished one, layer tidy-up, text-grid pixel editing) and a raw Lua escape hatch. The tool set is designed so an LLM has everything it needs to produce *good* pixel art, not just primitives: shading ramps with hue shifting, ordered dithering, outlines, retro palette presets with quantization, onion-skin renders, and frame diffing for animation work.
+**175 tools** — canvas, drawing, layers, animation, palettes, effects, slices, tilemaps, exports, visual-feedback/analysis tools, pixel-art linting and style analysis, construction-first tools (camera recognition and check, round solids, drawing on their faces, a strict pixel check), whole-picture checks (grey value study, subject placement and contrast, screen crops, before/after comparison), a finishing toolkit (review-and-apply clean-up fixes, matching a rough sprite to a finished one, layer tidy-up, text-grid pixel editing) and a raw Lua escape hatch. The tool set is designed so an LLM has everything it needs to produce *good* pixel art, not just primitives: shading ramps with hue shifting, ordered dithering, outlines, retro palette presets with quantization, onion-skin renders, and frame diffing for animation work.
 
 ## Example: a swordsman, drawn and animated by Claude
 
@@ -46,9 +46,11 @@ Both were created end-to-end by Claude Fable 5 through this server's MCP tools �
 | [Quality](#quality) | 4 | Validate and sanitize animation consistency |
 | [Scene](#scene) | 1 | Copy layers between sprite files |
 | [Preview & Guide](#preview--guide) | 3 | Local HTTP preview server, workflow guide |
+| [Construction & strict check](#construction--strict-check) | 6 | Recognise or check the camera, draw perspective guides, block out round solids, draw on their faces, find exact pixel faults |
 | [Pixel maps & region edits](#pixel-maps--region-edits) | 5 | Read and write a region as a text grid, zoomed views, exact colour swaps, batched shapes |
 | [Clean-up proposals](#clean-up-proposals) | 3 | Name the parts of a sprite, propose fixes, apply the ones the agent accepts |
 | [Reference matching](#reference-matching) | 2 | Measure a rough sprite against a finished one, recolour it onto the reference's ramps |
+| [Composition](#composition) | 4 | Grey value study, subject placement and contrast, screen crops, before/after comparison with locked layers |
 | [Layer organisation](#layer-organisation) | 3 | Report on layers, tidy structure in one transaction, split a layer into its parts |
 | [Scripting](#scripting) | 1 | Raw Lua escape hatch for anything not covered above |
 
@@ -317,7 +319,35 @@ Pixel-art technique knowledge and checks. Algorithms run in Python on the frame'
 | `analyze_structure` | Detects line art by shape (outline vs inner lines, width, coverage, gaps, line colours) and the role of every pixel (AA, base/shadow/highlight per part, dither, detail); role-map image. Linter and clean-up use it for line rules |
 | `extract_lineart` | Moves detected line art to its own layer and fills its place with neighbouring colours |
 | `recolor_lineart` | Coloured line art (darkest shade of each part), tinted near-black or one colour; outline only, inner only or all |
-| `pixel_art_guide` | Rules of thumb with numbers per topic: workflow, style, lineart, antialiasing, color, readability, dithering, perspective, cleanup, subpixel, animation (also served as `pixelart://guide/{topic}` resources) |
+| `pixel_art_guide` | Rules of thumb with numbers per topic: workflow, composition, construction, style, lineart, antialiasing, color, readability, dithering, perspective, cleanup, subpixel, animation (also served as `pixelart://guide/{topic}` resources) |
+
+### Construction & strict check
+
+Build like a sculptor: camera, guides, plain solids, carve, shade per face, detail along the faces, strict check (`pixel_art_guide("construction")`). Solids are round and upright only (cylinder, frustum, cup, disc, sphere); for a box or chest set the guides, draw it with `draw_iso_box` / `draw_oblique_box` along them, then run `check_perspective` and `inspect_pixels`. The pixel check is weak on curves: trace outer curves by eye. A camera is `"iso"`, `"elevation,yaw"` (`"30,45"` is iso) or the string `recognize_perspective` returns. Geometry lives in `aseprite_mcp/pixelart/{camera,perspective,solids,hygiene}.py`.
+
+| Tool | Description |
+|------|-------------|
+| `recognize_perspective` | Finds long straight edges and flat round things in a sprite, groups them into right-receding, left-receding, vertical and horizontal families and returns the camera with its confidence and evidence (edges with ends, length, slope), whether the edges stay parallel (converging edges report a vanishing point, no camera), and an overlay picture. Says "not enough evidence" instead of guessing |
+| `check_perspective` | Lists every long receding edge that misses the camera's slope, with ends, measured and expected slope and its drift in px; `pass` is true when at least one edge was judged and none misses (a sprite with no receding edge is not judged: `pass` false, `verdict` says so). Curved outlines are never reported |
+| `draw_perspective_guides` | Thin receding and vertical guide lines through points, a box cage and ellipse guides, on their own layer (never mixed into art layers) |
+| `block_out` | Upright round solids (cylinder, frustum, cup, disc, sphere) in the camera, one layer each, hidden parts hidden, flat tones by face and light, ellipses and walls drawn from clean pixel lines, optional 1 px outline. Any other kind (box, chest, mound) is refused with the list of kinds, and so is a solid lying on its side. Returns every named face with its box, corners and size |
+| `draw_on_face` | Lines, rectangles, strip rows (staves, bands), points and ellipses in a round solid's face coordinates (side: arc length and height; top: from the centre), clipped to the visible part, so bands follow the curve exactly. Not for spheres |
+| `inspect_pixels` | Strict check with exact pixels: `double_outline`, `doubled_pixel`, `jaggy`, `stray_pixel`, `outline_gap`, each classified `fix` (certain) or `look` (needs an eye). `pass` means no `fix`. Numbered enlarged picture; with `reference` also the finished sprite's own rate per 100 contour px |
+
+### Composition
+Scenes and key art: clean pixels do not save a picture whose subject is lost (`pixel_art_guide("composition")`). All four only read the files they judge; they write nothing but the PNG at `output_path`, and they report facts, not verdicts. Algorithms live in `aseprite_mcp/pixelart/composition.py`.
+
+| Tool | Description |
+|------|-------------|
+| `value_study` | The big light and dark masses of a picture and of up to 12 reference pictures: lightness (CIE L*) per tone group, span, shares, biggest mass, share of small islands; picture: colour, grey, grouped tones |
+| `check_composition` | Subject against thirds or golden guides, lightness against its surroundings per side (as drawn and as visible), up to 5 competing spots, what overlays cover and what the view edge cuts |
+| `preview_crops` | What each screen size sees of a canvas larger than the view, at 1:1: coverage, cut layers, overlays; never resampled |
+| `compare_versions` | Layer by layer: unchanged, moved, recoloured, repainted, added, removed; `locked` layers give a pass or fail; new colours, soft pixels and stray pixels |
+
+### Locked layers
+Lock the art that must survive with `set_layer(filename, layer_name, locked=true)` (or in Aseprite): no tool of this server, `run_lua_script` included, can change, move or delete the pixels of a locked layer or of a layer in a locked group. Such a call fails and the file stays as it was. Renaming, reordering and regrouping stay allowed while the layer stays locked (only `set_layer(..., locked=false)` unlocks). Frames: `add_frame`, `add_frames`, `duplicate_frame_range`, `copy_frame` to a new frame, `delete_frame` and `build_loop` work on whole frames and are allowed; `copy_frame` onto an existing frame and `propagate_frame_to_range` are refused when they would change a locked cel. `crop_canvas` (cuts at the new border) and `set_color_mode` are allowed.
+
+How it works: a call on a file with a locked layer runs on a hidden copy next to it (`.<name>.mcp-stage-*`), which replaces the file only after the locked layers were checked and only if no other program saved the file in between; otherwise nothing is written. A read-only folder or a full disk refuses the write. Limits: replacing the file ends a hard link to it; a layer name or text equal to the sprite's own path gets the name of the copy; a `run_lua_script` that builds a file path at run time is not seen; inside a script, `spr.filename` names the copy; a save by another program in the instant between the last check and the replacement is not noticed. Files without a locked layer are written directly, as before.
 
 ### Pixel maps & region edits
 
@@ -389,11 +419,11 @@ You have a rough sprite (say AI-generated) and one sprite of the same set that i
 
 ## Recommended Workflow for LLMs
 
-0. **Read the rules**: `pixel_art_guide("workflow")`, then the guide for whatever you are about to do.
+0. **Read the rules**: `pixel_art_guide("workflow")` (and `"construction"` for anything with a camera), then the guide for whatever you are about to do.
 1. **Plan the palette first**: `generate_color_ramp` for each material (skin, armor, blade), or `apply_palette_preset` for a retro look.
 2. **Build in layers**: background / body / equipment / effects, so parts can be animated and edited independently.
 3. **Draw coarse to fine**: silhouette with `draw_rectangle_at` / `draw_ellipse_at` / `fill_area_at`, then refine with `draw_pixels_at`.
-4. **Look at your work**: `readability_preview` after each pass, `lint_pixel_art` to find mistakes, `analyze_palette` to keep the palette tight. Fix and repeat.
+4. **Look at your work**: `readability_preview` after each pass, `inspect_pixels` (and `check_perspective` for receding edges) until nothing is left to fix, `lint_pixel_art` for the rest, `analyze_palette` to keep the palette tight. Fix and repeat.
 5. **Shade with intent**: `adjust_hsl` for shadow layers, `apply_dither_gradient` for blends, `outline_cel` for readability.
 6. **Animate with the cel tools**: `propagate_cels`, then `tween_cel_positions_eased` / `oscillate_cel_positions`; verify with `render_onion_skin` and `compare_frames`; export with `export_tag`.
 7. **Finish rough or AI-made art**: see the [walkthrough](#walkthrough-finish-a-rough-sprite-to-match-a-finished-one): `compare_to_reference`, `propose_fixes` / `apply_fixes`, `match_to_reference`, then hand edits with the pixel-map tools.
@@ -471,3 +501,7 @@ If installed, the binary will be at `/opt/steamapps/common/Aseprite/aseprite` an
 #### Private Aseprite user folder
 
 Every server process runs Aseprite in batch mode with its own temporary user folder (`aseprite-mcp-*` in the system temp directory, removed when the server exits), not `~/.config/aseprite`. Batch runs therefore do not load the extensions you installed in Aseprite (whose start-up scripts could change files), do not overwrite the session data of an Aseprite window you have open, and two servers running at once do not interfere. Set `ASEPRITE_USER_FOLDER` to use a fixed folder instead; then it is used as it is and is shared by every run that sets it.
+
+### Tests
+
+`python scripts/run_tests.py [N]` runs every test file once over N parallel pytest processes (default: half the CPUs, at most 4), balanced by the durations of the last run. The tool tests need a real Aseprite (`ASEPRITE_PATH`). A plain `pytest` runs the same files one after another.

@@ -23,3 +23,8 @@ ai = [
 dev = [
     "pytest>=9.0.3",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# out/ holds old copies of the code; collecting them stops a bare `pytest` with import errors
+norecursedirs = ["out", ".*", "build", "dist", "venv", "node_modules", "*.egg"]

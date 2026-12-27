@@ -319,7 +319,7 @@ def test_a_missing_relative_path_names_the_absolute_path_and_the_working_folder(
 
 def test_propose_fixes_says_when_a_proposer_stopped_early(sprite, monkeypatch):
     from aseprite_mcp.pixelart import linework
-    monkeypatch.setattr(linework, "JAGGY_SECONDS", 0.0)
+    monkeypatch.setattr(linework, "JAGGY_WORK", 0)
     f = fresh(sprite, "slow")
     ok("draw_line_at", filename=f, layer_name="gold", frame_index=1, x1=2, y1=10, x2=29, y2=16, color="#101020")
     ok("draw_circle_at", filename=f, layer_name="gold", frame_index=1, center_x=16, center_y=22, radius=7, color="#101020", fill=False)

@@ -54,3 +54,6 @@ out/
 # Trained detector checkpoints
 *.pt
 *.pth
+
+# scripts/run_tests.py timing cache
+.test_durations.json

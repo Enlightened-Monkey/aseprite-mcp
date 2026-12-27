@@ -11,13 +11,14 @@ coordinates (cel offsets are already applied).
 """
 import os
 import re
+import shutil
 import tempfile
 
 import numpy as np
 from PIL import Image
 
 from .commands import AsepriteCommand, lua_escape, missing
-from .lua import FIND_LAYER
+from .lua import FIND_LAYER, IS_LOCKED
 
 
 def _lua_path(path: str) -> str:
@@ -82,6 +83,138 @@ def read_image(filename: str, frame: int = 1, layer: str = "") -> np.ndarray:
     finally:
         if os.path.exists(out):
             os.remove(out)
+
+
+def read_scene(filename: str, frame: int = 1, refs: tuple[str, ...] = ()) -> dict:
+    """The whole layered picture of one frame, in ONE Aseprite run. Nothing is saved.
+
+    Returns {"w", "h", "frames", "composite": canvas RGBA, "layers", "groups", "refs"}.
+    layers: pixel layers bottom to top, each {"path": "group/name", "names": tuple, "ipath": "#2/1",
+    "visible": own eye, "shown": it and all its groups visible, "opacity", "cel_opacity", "group_alpha",
+    "blend", "normal_blend", "z", "x", "y", "img": the whole cel (art outside the canvas kept) or None}.
+    A tilemap layer is rendered, so its img is clipped to the canvas.
+    refs: layer names / paths (core/lua.py rule); refs[ref] = {"ipath", "group", "img": that layer or group
+    rendered alone at canvas size, hidden or not}.
+
+    Raises:
+        ValueError: on a missing file, bad frame index or unknown layer.
+    """
+    if not os.path.exists(filename):
+        raise ValueError(missing(filename))
+    folder = tempfile.mkdtemp(prefix="ase-scene-")
+    wanted = ", ".join(f'"{lua_escape(r)}"' for r in refs)
+    script = f"""
+    {FIND_LAYER}
+    local spr = app.activeSprite
+    if not spr then print("ERROR:No active sprite") return end
+    local idx = {int(frame)}
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
+    local dir = "{_lua_path(folder)}"
+    local found = {{}}
+    for i, ref in ipairs({{ {wanted} }}) do
+        local layer, why = resolve_layer(spr, ref)
+        if not layer then print("ERROR:" .. (why:gsub("^layer", "Layer"))) return end
+        found[i] = layer
+    end
+    local function canvas()
+        local img = Image(spr.width, spr.height, ColorMode.RGB)
+        img:drawSprite(spr, idx)
+        return img
+    end
+    print("SIZE\t" .. spr.width .. "\t" .. spr.height .. "\t" .. #spr.frames)
+    canvas():saveAs(dir .. "/composite.png")
+    -- render one layer or group alone: hide its siblings at every level, then put the eyes back
+    local function solo(target, file)
+        local saved, node = {{}}, target
+        while node ~= spr do
+            for _, l in ipairs(node.parent.layers) do
+                saved[#saved + 1] = {{ l, l.isVisible }}
+                l.isVisible = l == node
+            end
+            node = node.parent
+        end
+        canvas():saveAs(file)
+        for i = #saved, 1, -1 do saved[i][1].isVisible = saved[i][2] end
+    end
+    local n = 0
+    local function walk(layers, prefix)
+        for i, l in ipairs(layers) do
+            local ipath = prefix .. i
+            local name = l.name:gsub("[\\t\\r\\n]", " ")
+            local blend = l.blendMode or BlendMode.NORMAL
+            local row = {{ "L", ipath, l.isGroup and 1 or 0, l.isVisible and 1 or 0, l.opacity or 255,
+                          blend == BlendMode.NORMAL and 1 or 0, math.floor(blend), 0, 0, 0, 0, "", name }}
+            local cel = not l.isGroup and l:cel(idx)
+            if l.isTilemap then   -- rendered, at full opacity so it is not applied twice
+                n = n + 1
+                row[12] = n .. ".png"
+                row[8] = 255
+                local opacity = l.opacity
+                l.opacity = 255
+                if cel then row[8], row[9], cel.opacity = cel.opacity, cel.zIndex, 255 end
+                solo(l, dir .. "/" .. row[12])
+                l.opacity = opacity
+            elseif cel then
+                n = n + 1
+                row[12] = n .. ".png"
+                row[8], row[9], row[10], row[11] = cel.opacity, cel.zIndex, cel.position.x, cel.position.y
+                local img = cel.image
+                if spr.colorMode ~= ColorMode.RGB then   -- convert through a temporary sprite of the cel's size
+                    local tmp = Sprite(img.width, img.height, spr.colorMode)
+                    tmp:setPalette(spr.palettes[1])
+                    tmp.transparentColor = spr.transparentColor
+                    tmp.cels[1].image = img
+                    img = Image(tmp.width, tmp.height, ColorMode.RGB)
+                    img:drawSprite(tmp, 1)
+                    tmp:close()
+                    app.activeSprite = spr
+                end
+                img:saveAs(dir .. "/" .. row[12])
+            end
+            print(table.concat(row, "\t"))
+            if l.isGroup then walk(l.layers, ipath .. "/") end
+        end
+    end
+    walk(spr.layers, "")
+    for i, layer in ipairs(found) do
+        solo(layer, dir .. "/ref" .. i .. ".png")
+        print("R\t" .. i .. "\t" .. path_of(layer):sub(2) .. "\t" .. (layer.isGroup and 1 or 0))
+    end
+    print("OK")
+    """
+
+    def load(name):
+        with Image.open(os.path.join(folder, name)) as im:
+            return np.array(im.convert("RGBA"), dtype=np.uint8)
+
+    try:
+        ok, output = AsepriteCommand.execute_lua_script_checked(script, filename)
+        if not ok:
+            raise ValueError(output.strip() or "Aseprite failed to read the sprite")
+        rows = [line.split("\t") for line in output.splitlines()]
+        w, h, frames = next((int(r[1]), int(r[2]), int(r[3])) for r in rows if r[0] == "SIZE")
+        scene = {"w": w, "h": h, "frames": frames, "composite": load("composite.png"), "layers": [], "groups": [], "refs": {}}
+        seen = {}   # index path -> (names, shown, alpha of the groups above and itself)
+        for r in rows:
+            if r[0] == "R":
+                scene["refs"][refs[int(r[1]) - 1]] = {"ipath": "#" + r[2], "group": r[3] == "1",
+                                                      "img": load(f"ref{r[1]}.png")}
+            if r[0] != "L":
+                continue
+            ipath, group, visible, opacity, normal, blend, cel_opacity, z, x, y, png, name = r[1:13]
+            names, shown, alpha = seen.get(ipath.rpartition("/")[0], ((), True, 1.0))
+            entry = {"names": names + (name,), "path": "/".join(names + (name,)), "ipath": "#" + ipath,
+                     "visible": visible == "1", "shown": shown and visible == "1", "opacity": int(opacity),
+                     "blend": int(blend), "normal_blend": normal == "1", "group_alpha": alpha}
+            if group == "1":
+                seen[ipath] = (entry["names"], entry["shown"], alpha * entry["opacity"] / 255)
+                scene["groups"].append(entry)
+            else:
+                entry.update(cel_opacity=int(cel_opacity), z=int(z), x=int(x), y=int(y), img=load(png) if png else None)
+                scene["layers"].append(entry)
+        return scene
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def _check_new_name(layer: str) -> None:
@@ -428,6 +561,74 @@ def list_layers(filename: str) -> list[str]:
     if not ok:
         raise ValueError(output.strip() or "Could not list layers")
     return [line[len("LAYER:"):] for line in output.splitlines() if line.startswith("LAYER:")]
+
+
+def layer_flags(filename: str) -> list[tuple[str, bool, bool]]:
+    """(path, is_group, shown) of every layer, bottom to top; shown means the layer and all its groups are visible."""
+    if not os.path.exists(filename):
+        raise ValueError(missing(filename))
+    script = """
+    local spr = app.activeSprite
+    if not spr then print("ERROR:No active sprite") return end
+    local function walk(layers, prefix, shown)
+        for _, l in ipairs(layers) do
+            local path, vis = prefix .. l.name, shown and l.isVisible
+            print("LAYER:" .. (l.isGroup and "1" or "0") .. (vis and "1" or "0") .. path)
+            if l.isGroup then walk(l.layers, path .. "/", vis) end
+        end
+    end
+    walk(spr.layers, "", true)
+    """
+    ok, output = AsepriteCommand.execute_lua_script_checked(script, filename)
+    if not ok:
+        raise ValueError(output.strip() or "Could not list layers")
+    return [(r[2:], r[0] == "1", r[1] == "1") for r in
+            (line[len("LAYER:"):] for line in output.splitlines() if line.startswith("LAYER:"))]
+
+
+def check_layer_name(layer: str) -> None:
+    """Refuse "/art", "group/" and "group//art": the layer lookup drops empty parts, so such a name means an existing layer that comparing names would miss."""
+    if "/" in layer and not all(layer.split("/")):
+        raise ValueError(f"layer name '{layer}' has an empty part between slashes; write it as 'group/layer'")
+
+
+def resolve_target(filename: str, layer: str) -> dict:
+    """What a write to `layer` (write_image with create) would hit, decided by the same rule in one place.
+
+    Returns {"path": index path of the existing layer, or None when it would be created,
+    "group", "shown", "locked"}; for a layer still to be created, shown and locked are those of the group
+    it would be created in. Use "path" for every later read, write and check of this layer.
+    """
+    if not os.path.exists(filename):
+        raise ValueError(missing(filename))
+    check_layer_name(layer)
+    script = f"""
+    {FIND_LAYER}
+    {IS_LOCKED}
+    local spr = app.activeSprite
+    if not spr then print("ERROR:No active sprite") return end
+    local l, why = own_layer(spr, "{lua_escape(layer)}")
+    if why then print("ERROR:" .. why) return end
+    local at = l
+    if not at then
+        local group, _, unclear = group_for(spr, "{lua_escape(layer)}")
+        if unclear then print("ERROR:" .. unclear) return end
+        at = group
+    end
+    local shown, up = true, at
+    while up and up ~= spr do
+        shown = shown and up.isVisible
+        up = up.parent
+    end
+    print("TARGET:" .. (l and path_of(l) or "-") .. " " .. ((l and l.isGroup) and 1 or 0) .. " " ..
+          (shown and 1 or 0) .. " " .. ((at and is_locked(at)) and 1 or 0))
+    """
+    ok, output = AsepriteCommand.execute_lua_script_checked(script, filename)
+    if not ok:
+        raise ValueError(output.strip() or "Could not look up the layer")
+    path, group, shown, locked = next(line[len("TARGET:"):] for line in output.splitlines()
+                                      if line.startswith("TARGET:")).split(" ")
+    return {"path": None if path == "-" else path, "group": group == "1", "shown": shown == "1", "locked": locked == "1"}
 
 
 def parse_frames(filename: str, frames: str) -> list[int]:

@@ -4,6 +4,8 @@ Each damage test runs several seeds and checks the fix rate (damaged pixels
 restored to the original colour) and the harm (pixels changed outside the
 damage). Clean shapes and deliberate heavy outlines must get no proposals.
 """
+import time
+
 import numpy as np
 import pytest
 
@@ -557,8 +559,20 @@ def test_jaggies_stop_at_the_time_limit_and_say_so(monkeypatch):
         d = _disc(120, 120, int(rng.integers(15, 105)), int(rng.integers(15, 105)), int(rng.integers(8, 16)))
         img = np.where(d[..., 3:] > 0, d, img)
     ctx = F.SpriteContext(img)
-    assert F.collect(ctx, [LW.propose_jaggies]) and ctx.notes == []              # within the limit: complete, no note
-    monkeypatch.setattr(LW, "JAGGY_SECONDS", 0.0)
+    full = F.collect(ctx, [LW.propose_jaggies])
+    assert full and ctx.notes == []                                               # within the real limit: complete, no note
+    move = LW._move
+    waits = [0.3] * 10
+
+    def move_after_waiting(*args):                        # other programs holding the CPU: time passes, no work is done
+        if waits:
+            time.sleep(waits.pop())
+        return move(*args)
+
+    monkeypatch.setattr(LW, "_move", move_after_waiting)
+    busy = F.SpriteContext(img)                           # 3 s of waiting: more than the old 2 s clock allowed
+    assert [f.pixels for f in F.collect(busy, [LW.propose_jaggies])] == [f.pixels for f in full] and busy.notes == []
+    monkeypatch.setattr(LW, "JAGGY_WORK", 0)
     late = F.SpriteContext(img)
     F.collect(late, [LW.propose_jaggies])
     assert len(late.notes) == 1 and "propose_jaggies stopped" in late.notes[0] and "incomplete" in late.notes[0]

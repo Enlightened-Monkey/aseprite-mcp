@@ -10,6 +10,7 @@ import contextvars
 import hashlib
 import os
 import tempfile
+import time
 
 try:
     import fcntl
@@ -62,3 +63,26 @@ async def sprite_locks(paths, wait: float | None = None):
     finally:
         for fd in fds:
             os.close(fd)    # closing releases the flock
+
+
+@contextlib.contextmanager
+def held(paths, wait: float | None = None):
+    """sprite_locks for code that is not async: takes, without yielding to other tasks, what is not held yet."""
+    wait = WAIT_SECONDS if wait is None else wait
+    fds = []
+    try:
+        for key in sorted({os.path.realpath(p) for p in paths} - _held.get()) if fcntl else ():
+            fds.append(os.open(_lock_path(key), os.O_CREAT | os.O_RDWR, 0o600))
+            deadline = time.monotonic() + wait
+            while True:
+                try:
+                    fcntl.flock(fds[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() > deadline:
+                        raise TimeoutError(f"{key} is in use by another aseprite-mcp process (waited {wait:g} s); try again")
+                    time.sleep(0.05)
+        yield
+    finally:
+        for fd in fds:
+            os.close(fd)

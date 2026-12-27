@@ -17,8 +17,9 @@ through AsepriteCommand.execute_lua_script_checked.
 #   Two top-level layers of that name are always refused, with their paths.
 #   Creating (own_layer, layer_for, new_layer_above): a bare name reuses a
 #   top-level layer only. A nested namesake is never touched; a new top-level
-#   layer is made. An exclusive result layer refuses when a top-level namesake
-#   (or, inside a group, a sibling) exists.
+#   layer is made. A new "G/name" with G a group is made inside G. An exclusive
+#   result layer refuses when a top-level namesake (or, inside a group, a
+#   sibling) exists.
 #
 # Details of the lookup: a name that merely looks like an index path (a layer
 # literally called "#7") is used only when no layer sits at that path. An exact
@@ -145,14 +146,34 @@ local function own_layer(spr, name)
     return found[1]
 end
 
+-- "G/new" with G a group: the group and the name a new layer takes inside it. The top-level G wins over
+-- a nested namesake; several groups with neither is refused (third result).
+local function group_for(spr, name)
+    local head, leaf = string.match(name, "^(.+)/([^/]+)$")
+    if not head or string.match(name, "^#[%d/]+$") then return nil end
+    local function groups(list)
+        local out = {}
+        for _, l in ipairs(list) do if l.isGroup then out[#out + 1] = l end end
+        return out
+    end
+    local found = groups(is_bare(head) and top_level(spr, head) or {})
+    if #found == 0 then found = groups(find_layers(spr, head)) end
+    if #found == 1 then return found[1], leaf end
+    if #found > 1 then return nil, nil, ambiguous(head, found) end
+    return nil
+end
+
 local function layer_for(spr, name)
     local l, why = own_layer(spr, name)
     if l or why then return l, why end
     if string.match(name, "^#[%d/]+$") then
         return nil, "layer '" .. name .. "' not found (a name like an index path cannot be created)"
     end
+    local group, leaf, unclear = group_for(spr, name)
+    if unclear then return nil, unclear end
     l = spr:newLayer()
-    l.name = name
+    l.name = leaf or name
+    if group then l.parent = group end
     return l
 end
 
@@ -166,14 +187,30 @@ local function new_layer_above(spr, name, above, exclusive)
         for _, l in ipairs(sibs) do if l.name == name then taken = true end end
         if taken then return nil, "Layer '" .. name .. "' already exists; give a new name" end
     end
+    local group, leaf, unclear = nil, nil, nil
+    if not above then group, leaf, unclear = group_for(spr, name) end
+    if unclear then return nil, unclear end
     local nl = spr:newLayer()
-    nl.name = name
+    nl.name = leaf or name
+    if group then nl.parent = group end
     if above then
         nl.parent = above.parent
         nl.stackIndex = above.stackIndex + 1
         nl.opacity, nl.blendMode = above.opacity, above.blendMode
     end
     return nl
+end
+"""
+
+# is_locked(layer): the layer itself or a group above it is locked (isEditable alone does not look up).
+IS_LOCKED = """
+local function is_locked(layer)
+    local spr = layer.sprite
+    while layer ~= spr do
+        if not layer.isEditable then return true end
+        layer = layer.parent
+    end
+    return false
 end
 """
 

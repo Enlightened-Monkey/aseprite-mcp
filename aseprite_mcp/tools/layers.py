@@ -1,6 +1,6 @@
 import os
 from ..core.commands import AsepriteCommand, lua_escape, missing
-from ..core.lua import FLATTEN_VISIBLE
+from ..core.lua import FLATTEN_VISIBLE, IS_LOCKED
 from .. import mcp
 from ._lua import FIND_LAYER, layer_note
 
@@ -276,6 +276,7 @@ async def merge_layer_down(filename: str, layer_name: str) -> str:
     safe_layer = lua_escape(layer_name)
     script = f"""
     {FIND_LAYER}
+    {IS_LOCKED}
     local spr = app.activeSprite
     if not spr then print("ERROR:No active sprite") return end
 
@@ -287,6 +288,11 @@ async def merge_layer_down(filename: str, layer_name: str) -> str:
         print("ERROR:A tilemap layer cannot be merged (" .. (target.isTilemap and target or below).name .. " is a tilemap layer)") return
     end
 
+    for _, l in ipairs({{ target, below }}) do   -- over a locked layer Aseprite deletes the upper one and merges nothing
+        if is_locked(l) then
+            print("ERROR:Layer '" .. l.name .. "' is locked; unlock it with set_layer(filename, layer_name, locked=false)") return
+        end
+    end
     app.activeLayer = target
     app.command.MergeDownLayer()
 

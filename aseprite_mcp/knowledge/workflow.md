@@ -2,6 +2,7 @@
 
 ## Key rules
 - Decide the size, palette budget and light direction **before** you draw.
+- Box-like or mechanical objects: construct them first (camera, guides, a box drawn along them, `check_perspective`; round props with `block_out`; topic `construction`), then add pixels.
 - Work from big to small: silhouette, line art, flats, shading, AA, details. Don't polish one area while the silhouette is still wrong.
 - Keep the rough sketch on its own low-opacity layer as a safety net. Merge drawing layers when they multiply.
 - After every stage, look at the result at 1x and run the linter. Fix problems by chiselling (adding or removing single pixels) instead of redrawing.
@@ -65,7 +66,11 @@ A game character usually covers about 0.5-4% of the screen area. 2-3% feels comf
 
 Default frame counts and timings are in the `animation` topic.
 
+## Scenes and key art
+A scene, loading screen or key art starts with light, dark and placement, not with pixels: grey layouts first (`value_study`), then the subject's place and contrast (`check_composition`), the screen shapes (`preview_crops`), and proof that existing art survived each edit (`compare_versions`). Read topic `composition` before you start.
+
 ## Working on an existing sprite
+- Lock what must survive first: `set_layer(filename, layer_name, locked=true)`. No tool or script can then change its pixels; unlock with `locked=false`.
 1. `analyze_style` to learn its outline, palette, light direction and edge treatment; `analyze_structure` to see its line art, parts and shading roles.
 2. If it is rough, resized or noisy, run `cleanup_sprite`.
 3. Edit using only its palette and rules (`style` topic), then `lint_pixel_art(respect_style=true)`.
@@ -90,4 +95,4 @@ Order that works: layers in order, then `compare_to_reference`, then damage (`pr
 Finished means: a closed dark outline around the whole silhouette, no edge cut off by a straight line, one ramp per material, broad calm colour areas, and no stray pixels. The `cleanup` topic describes each point.
 
 ## Tools in this MCP
-`analyze_structure`, `extract_lineart`, `recolor_lineart`, `analyze_style`, `cleanup_sprite`, `draw_clean_line`, `draw_smooth_curve`, `outline_sprite`, `antialias_lines`, `dither_fill`, `gradient_map`, `reduce_colors`, `create_canvas`, `add_layer`, `set_layer_opacity`, `set_layer_visibility`, `generate_color_ramp`, `analyze_palette`, `set_palette`, `draw_path`, `draw_line`, `draw_pixels`, `fill_area`, `outline_cel`, `suggest_outline_color`, `shade_color`, `replace_color`, `quantize_to_palette`, `lint_pixel_art`, `readability_preview`, `export_frame`, `copy_frame`, `move_region`, `set_frame_duration`, `set_tag`, `audit_animation`, `compare_frames`, `render_onion_skin`, `animation_workflow_guide`, `pixel_art_guide`, `compare_to_reference`, `match_to_reference`, `list_elements`, `propose_fixes`, `apply_fixes`, `read_pixel_map`, `write_pixel_map`, `view_region`, `replace_colors_in_region`, `paint_many`, `layer_report`, `organize_layers`, `split_layer`.
+`analyze_structure`, `extract_lineart`, `recolor_lineart`, `analyze_style`, `cleanup_sprite`, `draw_clean_line`, `draw_smooth_curve`, `outline_sprite`, `antialias_lines`, `dither_fill`, `gradient_map`, `reduce_colors`, `create_canvas`, `add_layer`, `set_layer_opacity`, `set_layer_visibility`, `generate_color_ramp`, `analyze_palette`, `set_palette`, `draw_path`, `draw_line`, `draw_pixels`, `fill_area`, `outline_cel`, `suggest_outline_color`, `shade_color`, `replace_color`, `quantize_to_palette`, `lint_pixel_art`, `readability_preview`, `export_frame`, `copy_frame`, `move_region`, `set_frame_duration`, `set_tag`, `audit_animation`, `compare_frames`, `render_onion_skin`, `animation_workflow_guide`, `pixel_art_guide`, `compare_to_reference`, `match_to_reference`, `list_elements`, `propose_fixes`, `apply_fixes`, `read_pixel_map`, `write_pixel_map`, `view_region`, `replace_colors_in_region`, `paint_many`, `layer_report`, `organize_layers`, `split_layer`, `value_study`, `check_composition`, `preview_crops`, `compare_versions`.

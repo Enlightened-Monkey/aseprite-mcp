@@ -1,4 +1,6 @@
+import contextlib
 import os
+from ..core import lockguard
 from ..core.commands import AsepriteCommand, lua_escape, reject_traversal, missing
 from .. import mcp
 from ._lua import FIND_LAYER, layer_note
@@ -233,8 +235,12 @@ async def set_frame_duration(filename: str, frame_index: int, duration_ms: int) 
         return f"Failed to set frame duration: {output}"
 
 @mcp.tool()
-async def set_layer(filename: str, layer_name: str, create_if_missing: bool = False) -> str:
-    """Check that a layer exists, or create it (create_if_missing).
+async def set_layer(filename: str, layer_name: str, create_if_missing: bool = False,
+                    locked: bool | None = None) -> str:
+    """Check that a layer exists, create it (create_if_missing), or lock / unlock it (locked).
+
+    A locked layer, and every layer in a locked group, keeps its pixels: no tool or script of this server
+    can change, move or delete them until it is unlocked. Lock the art that must survive before editing around it.
 
     The active layer is not stored in the file, so later calls do not remember it: draw_pixels, draw_line,
     draw_rectangle, draw_circle and fill_area always use the bottom layer. To draw on a chosen layer use
@@ -244,11 +250,13 @@ async def set_layer(filename: str, layer_name: str, create_if_missing: bool = Fa
         filename: Name of the Aseprite file to modify
         layer_name: Layer name to activate
         create_if_missing: Create layer if it does not exist
+        locked: true locks the layer or group, false unlocks it (default: leave it as it is)
     """
     if not os.path.exists(filename):
         return missing(filename)
 
     create_flag = "true" if create_if_missing else "false"
+    lock_lua = {None: "nil", True: "true", False: "false"}[locked]
     safe_layer_name = lua_escape(layer_name)
 
     script = f"""
@@ -261,14 +269,18 @@ async def set_layer(filename: str, layer_name: str, create_if_missing: bool = Fa
     else target, why = find_layer(spr, "{safe_layer_name}") end
     if not target then print("ERROR:" .. (why or layer_gone(spr, "{safe_layer_name}"))) return end
     app.activeLayer = target
+    if {lock_lua} ~= nil then target.isEditable = not {lock_lua} end
 
     spr:saveAs(spr.filename)
     print("OK")
     """
 
-    success, output = AsepriteCommand.execute_lua_script_checked(script, filename)
+    with lockguard.unlocking() if locked is False else contextlib.nullcontext():
+        success, output = AsepriteCommand.execute_lua_script_checked(script, filename)
 
     if success:
+        if locked is not None:
+            return f"Layer '{layer_name}' {'locked' if locked else 'unlocked'} in {filename}"
         return f"Active layer set to '{layer_name}' in {filename}"
     else:
         return f"Failed to set layer: {output}"

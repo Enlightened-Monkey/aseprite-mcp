@@ -14,7 +14,6 @@ step invents a line on a sprite or element that has no outline of its own.
     banding        a strip of in-between tone that follows a line step for step
     doubles        sketchy parallel strokes one pixel apart
 """
-import time
 from collections import Counter
 
 import numpy as np
@@ -33,7 +32,7 @@ CROP_BREAK = 2    # a crop run may have breaks this short
 SPARKLE_L = 0.85 # OKLab L above which a thin protrusion is a glint, not a limb
 SPARKLE_MAX = 24  # a glint has at most this many pixels
 PALE_L, PALE_C = 0.55, 0.07  # a hole in a pale, grey-ish material (gem, silver) is damage
-JAGGY_SECONDS = 2.0  # propose_jaggies stops after this long and says so in ctx.notes
+JAGGY_WORK = 600_000  # window pixels propose_jaggies may scan for defects (about 2 s on an idle desktop); it then says so in ctx.notes
 _VERIFY_REACH = 9  # _verify reads +-6 px around a move (plus 1 for q and _move's side pixel, plus 1 slack)
 
 
@@ -369,19 +368,19 @@ def propose_jaggies(ctx: SpriteContext) -> list[Fix]:
     defect score without splitting the line, thickening it, or exposing a
     non-line pixel on the silhouette. Greedy: the best move for the
     shortest-run defect that a move improves, at most MAX_MOVES per chain.
-    Straight 2:1 / 3:1 / 1:2 / 1:3 lines and contours that are irregular all along are skipped. After JAGGY_SECONDS it returns what it has and
+    Straight 2:1 / 3:1 / 1:2 / 1:3 lines and contours that are irregular all along are skipped. After scanning JAGGY_WORK pixels it returns what it has and
     appends a note to ctx.notes (never a silent cut).
     """
     h, w = ctx.opaque.shape
     wk = ctx.keys.copy()
     lines = ctx.lines.copy()
     fixes = []
-    deadline = time.monotonic() + JAGGY_SECONDS
+    spent = [0]   # counted work, not time: the same sprite gives the same list however busy the machine is
     for _, mask, certain in ctx.line_masks:
         wm = mask.copy()
         memo: dict = {}          # (p, dir) -> (move, gain); a move only changes results within _VERIFY_REACH px
         for chain in L._thin_chains(mask):
-            if time.monotonic() > deadline:
+            if spent[0] >= JAGGY_WORK:
                 return _out_of_time(ctx, fixes)
             runs = L.chain_runs(chain)
             bad = L.jaggy_runs(runs)
@@ -392,6 +391,7 @@ def propose_jaggies(ctx: SpriteContext) -> list[Fix]:
             x0, x1, y0, y1 = max(0, min(xs) - 4), min(w, max(xs) + 5), max(0, min(ys) - 4), min(h, max(ys) + 5)
             changed: dict = {}
             for _ in range(MAX_MOVES):
+                spent[0] += (y1 - y0) * (x1 - x0)
                 flagged, _s = _defects(wm[y0:y1, x0:x1])
                 if not flagged:
                     break
@@ -406,14 +406,14 @@ def propose_jaggies(ctx: SpriteContext) -> list[Fix]:
                                 c = (x0 + fx + dx, y0 + fy + dy)
                                 cand[c] = min(cand.get(c, flagged[fx, fy]), flagged[fx, fy])
                     for (px, py), rl in sorted(cand.items()):
-                        if time.monotonic() > deadline:
+                        if spent[0] >= JAGGY_WORK:
                             break
                         if not (0 <= px < w and 0 <= py < h and wm[py, px]) or not ctx.editable[py, px] or ctx.contact[py, px]:
                             continue
                         for dx, dy in _N4:
                             if (px, py, dx, dy) not in memo:
                                 mv = _move(ctx, wk, lines, px, py, px + dx, py + dy, dx, dy)
-                                memo[px, py, dx, dy] = None if mv is None else (mv, _verify(wk, wm, lines, mv, (px, py), (px + dx, py + dy), memo))
+                                memo[px, py, dx, dy] = None if mv is None else (mv, _verify(wk, wm, lines, mv, (px, py), (px + dx, py + dy), memo, spent))
                             if memo[px, py, dx, dy] is None:
                                 continue
                             mv, gain = memo[px, py, dx, dy]
@@ -437,11 +437,11 @@ def propose_jaggies(ctx: SpriteContext) -> list[Fix]:
                 n = len({m for m in changed})
                 fixes.append(make_fix("jaggies", f"even out a line step with {n // 2 or 1} pixel move(s)",
                                       (0.8 if n <= 4 else 0.65) - (0 if certain else 0.1), moved))
-    return _out_of_time(ctx, fixes) if time.monotonic() > deadline else fixes
+    return _out_of_time(ctx, fixes) if spent[0] >= JAGGY_WORK else fixes
 
 
 def _out_of_time(ctx: SpriteContext, fixes: list[Fix]) -> list[Fix]:
-    ctx.notes.append(f"propose_jaggies stopped after {JAGGY_SECONDS:g} s: the jaggy list is incomplete; "
+    ctx.notes.append(f"propose_jaggies stopped at its work limit ({JAGGY_WORK} window pixels): the jaggy list is incomplete; "
                      "run it again on one element (mask) or after fixing the worst lines")
     return fixes
 
@@ -462,7 +462,7 @@ def _move(ctx, wk, lines, px, py, qx, qy, dx, dy) -> dict | None:
     return {(qx, qy): kp, (px, py): kq}            # inner swap
 
 
-def _verify(wk, wm, lines, mv, p, q, memo) -> int | None:
+def _verify(wk, wm, lines, mv, p, q, memo, spent) -> int | None:
     """Score gain of a move on a window, None when any rule is broken.
 
     The window is centred on p, so the four moves of p share the "before" numbers (kept in memo).
@@ -477,6 +477,7 @@ def _verify(wk, wm, lines, mv, p, q, memo) -> int | None:
     for arr in (m1, l1):
         arr[p[1] - y0, p[0] - x0], arr[q[1] - y0, q[0] - x0] = False, True
     if (p[0], p[1], 0, 0) not in memo:
+        spent[0] += m0.size
         memo[p[0], p[1], 0, 0] = (_defects(m0)[1], _blocks(m0), len(_components(m0)), int((k0 != -1).sum()), _loose_edge(k0, l0))
     before, blocks, ncomp, nopq, loose = memo[p[0], p[1], 0, 0]
     # cheap rules first: most candidates fail one of them and never reach the defect scan
@@ -484,6 +485,7 @@ def _verify(wk, wm, lines, mv, p, q, memo) -> int | None:
         return None
     if len(_components(m1)) != ncomp:
         return None
+    spent[0] += m1.size
     after = _defects(m1)[1]
     return before - after if after < before else None
 

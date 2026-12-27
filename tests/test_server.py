@@ -44,7 +44,10 @@ def test_every_tool_module_is_registered_in_the_running_server():
     assert served == set(local)
     modules = {p.stem for p in (ROOT / "aseprite_mcp" / "tools").glob("*.py") if not p.stem.startswith("_")}  # _lua.py holds shared Lua text, no tools
     assert modules == {m.rsplit(".", 1)[1] for m in local.values()}, "a tool module registers no tool"
-    assert {"layer_report", "read_pixel_map", "compare_to_reference", "match_to_reference", "propose_fixes"} <= served
+    assert {"layer_report", "read_pixel_map", "compare_to_reference", "match_to_reference", "propose_fixes",
+            "inspect_pixels", "recognize_perspective", "check_perspective", "draw_perspective_guides",
+            "block_out", "draw_on_face",
+            "value_study", "check_composition", "preview_crops", "compare_versions"} <= served
 
 
 async def _session_work(tag):

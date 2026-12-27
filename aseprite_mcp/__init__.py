@@ -7,6 +7,7 @@ import re
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
+from .core import lockguard
 from .core.commands import call_notes
 from .core.filelock import sprite_locks
 from .core.params import rename_aliases, with_named_boxes
@@ -54,7 +55,13 @@ class _Server(FastMCP):
         call_notes.set([])
         try:
             async with sprite_locks(sprites):
-                content = await super().call_tool(name, arguments)
+                call = None
+                try:
+                    with lockguard.around_call(name, arguments or {}) as call:
+                        content = await super().call_tool(name, arguments)
+                finally:    # whatever the tool made of it: a change to a locked layer is undone and reported
+                    if call and call.violation:
+                        raise ToolError(f"Failed: {call.violation}")
         except TimeoutError as e:
             raise ToolError(f"Failed: {e}")
         for c in content:

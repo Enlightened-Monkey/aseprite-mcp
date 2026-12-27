@@ -124,6 +124,16 @@ def test_failures_reach_the_client_as_errors_and_direct_calls_still_return_text(
     ("draw_text", dict(layer_name="top", frame_index=1, text="a", x=0, y=0, color="#fff", font="nofont")),
     ("import_image_as_layer", dict(image_path="@/o.png", layer_name="top", mode="bogus")),
     ("copy_frame", dict(source_frame=1, target_frame=99)),
+    ("inspect_pixels", dict(region="1,2,3")),
+    ("value_study", dict(tones=9)),
+    ("check_composition", dict(subject="top", view="1,2")),
+    ("preview_crops", dict(sizes='["big"]')),
+    ("compare_versions", dict(before="/nonexistent/a.aseprite", after="/nonexistent/b.aseprite")),
+    ("check_perspective", dict(camera="sideways")),
+    ("recognize_perspective", dict(region="1,2,3")),
+    ("draw_perspective_guides", dict(points="[1,2")),
+    ("block_out", dict(camera="sideways", solids='[{"kind": "disc", "radius": 4, "thickness": 1}]')),
+    ("draw_on_face", dict(solid='{"kind": "disc", "radius": 4, "thickness": 1}', face="nowhere", marks='[{"type": "point", "at": [1, 1]}]')),
 ])
 def test_refusals_in_any_wording_reach_the_client_as_errors(base_dir, tool, args):
     path = _sprite("refusal-" + tool)

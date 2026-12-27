@@ -27,3 +27,7 @@ from . import organize
 from . import pixel_map
 from . import proposals
 from . import reference_tools
+from . import hygiene_tools
+from . import perspective_tools
+from . import solid_tools
+from . import composition_tools

@@ -6,7 +6,7 @@ wrapper resolves + activates the target BEFORE the command, error-first,
 or a filter silently hits the wrong layer. Verified headless under
 `--batch` with `{ui=false}` (T0, 2026-06-18).
 """
-from .lua import FIND_LAYER
+from .lua import FIND_LAYER, IS_LOCKED
 from .commands import lua_escape
 
 
@@ -18,7 +18,8 @@ def build_native_command_script(
 ) -> str:
     """Wrap an `app.command.X{ui=false,...}` snippet with target activation,
     an optional selection scope, a transaction, save, and the ERROR:/OK
-    protocol used by the checked-execution path.
+    protocol used by the checked-execution path. A locked target layer is
+    refused: Aseprite would skip it and report nothing.
 
     Args:
         command_lua: the `app.command.X{ui=false, ...}` Lua line(s)
@@ -44,6 +45,10 @@ def build_native_command_script(
         local target, why = find_layer(spr, "{safe_layer}")
         if not target then print("ERROR:" .. (why or "Layer not found")) return end
         app.activeLayer = target
+    end
+    {IS_LOCKED}
+    if app.activeLayer and is_locked(app.activeLayer) then
+        print("ERROR:Layer '" .. app.activeLayer.name .. "' is locked; unlock it with set_layer(filename, layer_name, locked=false)") return
     end
     {sel_set}
     app.transaction(function()

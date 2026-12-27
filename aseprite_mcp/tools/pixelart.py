@@ -28,17 +28,43 @@ def _png(im) -> Image:
     return Image(data=buf.getvalue(), format="png")
 
 
-def _save(im, path: str) -> str | None:
-    """Save an image when a path is given; returns an error message or None."""
+def _png_path(path: str) -> str:
+    return path if path.lower().endswith(".png") else path + ".png"
+
+
+def _out_error(path: str, *sources: str) -> str | None:
+    """The reason a picture may not be saved at `path` (checked before anything else is written), or None."""
     if not path:
         return None
     err = reject_traversal(path)
     if err:
         return err
-    if not path.lower().endswith(".png"):
-        path += ".png"
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    im.save(path)
+    path = _png_path(path)
+    if any(s and os.path.realpath(s) == os.path.realpath(path) for s in sources):
+        return f"Failed: output_path {path} is an input file; pick another path (the picture would replace it)"
+    there = full = os.path.abspath(path)
+    if os.path.isdir(full):
+        return f"Failed to save the picture: cannot write {path}: it is a folder"
+    while not os.path.exists(there):   # the nearest existing ancestor decides whether the rest can be made
+        there = os.path.dirname(there)
+    if (there != full and not os.path.isdir(there)) or not os.access(there, os.W_OK):
+        return f"Failed to save the picture: cannot write {path}: {there} is not a writable folder or file"
+    return None
+
+
+def _save(im, path: str, *sources: str) -> str | None:
+    """Save an image when a path is given; returns an error message or None.
+
+    sources: input files the picture must never replace (the same file under another spelling counts)."""
+    err = _out_error(path, *sources)
+    if err or not path:
+        return err
+    path = _png_path(path)
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        im.save(path)
+    except OSError as e:
+        return f"Failed to save the picture: cannot write {path}: {e.strerror or e}"
     return None
 
 
@@ -296,8 +322,8 @@ async def pixel_art_guide(topic: str = "core") -> str:
     """Pixel-art technique guide: rules of thumb with concrete numbers.
 
     Read "core" first, then the topic you are about to work on. Topics:
-    core, workflow, style, lineart, antialiasing, color, readability,
-    dithering, perspective, cleanup, subpixel, animation.
+    core, workflow, composition, construction, style, lineart, antialiasing, color,
+    readability, dithering, perspective, cleanup, subpixel, animation.
 
     Args:
         topic: Guide topic (default "core")
