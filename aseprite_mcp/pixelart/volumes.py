@@ -393,7 +393,7 @@ def shade(silhouette: np.ndarray, forms: list[dict], light, tones: int, creases=
         v = _blur(np.where(here, v, 0.0), 2) / np.maximum(weight, 1e-9)
         limb = forms[front[n - 1]] if n else None
         # A lit dot on a limb's round end reads as a knob. Not with 2 tones (the whole end would be the dark one),
-        # nor on a capsule no longer than it is thick, which is a ball and keeps its highlight.
+        # nor on a capsule no longer than its larger radius, which is a ball and keeps its highlight.
         if n and tones > 2 and limb["kind"] == "capsule" and math.dist(limb["a"], limb["b"]) > max(limb["radii"]):
             t = _segment(xx[window], yy[window], limb["a"], limb["b"])[1]
             v = np.where((t <= 0) | (t >= 1), np.minimum(v, steps[-1] - 1e-6), v)

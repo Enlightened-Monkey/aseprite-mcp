@@ -87,6 +87,8 @@ def test_every_tone_count_on_a_figure_with_a_limb_and_a_crease(tones):
     assert (figure(False) == tone).all() and (figure(True) == tone[:, ::-1]).all()
     lit, dark = tone >= (tones + 1) // 2, (tone >= 0) & (tone < tones // 2)
     assert np.nonzero(lit)[1].mean() > np.nonzero(dark)[1].mean()
+    line, above, below = tone[28, 20:29], tone[26, 20:29], tone[30, 20:29]
+    assert (line <= np.minimum(above, below)).all() and (line < np.maximum(above, below)).any()
 
 
 def test_the_order_of_the_blended_forms_does_not_change_the_result():
