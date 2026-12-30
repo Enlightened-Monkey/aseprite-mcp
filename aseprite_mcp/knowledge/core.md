@@ -15,5 +15,6 @@
 13. Review at 1x, blurred, as silhouette, in greyscale. Not finished while `inspect_pixels` fails, or `check_perspective` where there are straight receding edges; similarity scores prove nothing.
 14. Editing another sprite: `analyze_style` first, match its outline, palette, light, edges. Rough or resized input: `cleanup_sprite`.
 15. Scenes: plan in greys and place the subject before pixel work (`composition`).
+16. Characters: keep the artist's shapes, add no facial features, shade volumes, check the feet (`characters`).
 
-Details: `pixel_art_guide(topic)`. Topics: workflow, composition, construction, style, lineart, antialiasing, color, readability, dithering, perspective, cleanup, subpixel, animation.
+Details: `pixel_art_guide(topic)`. Topics: workflow, composition, characters, construction, style, lineart, antialiasing, color, readability, dithering, perspective, cleanup, subpixel, animation.

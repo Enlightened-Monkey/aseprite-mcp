@@ -4,6 +4,7 @@ Pixels without a camera come out as a mess: lines that rise at another slope tha
 
 ## What the tools cover
 - Round props, upright: `block_out` draws cylinder, frustum, cup, disc and sphere (coins, jars, cups, balls, barrels' bodies) with clean ellipses and walls. `draw_on_face` puts bands, rings and strips on their sides and tops.
+- A drawn silhouette (a character, an animal): `shade_volumes` shades it as ellipsoids and capsules; `check_grounding` tells whether it stands on the ground; `vanishing_guides` serves scenes in true perspective.
 - Boxes and chests: not drawn by `block_out` (it refuses them with an error that lists the kinds). Draw the guides, then draw by hand along them (`draw_iso_box` / `draw_oblique_box` give exact 2:1 / 1:1 edges), then run `check_perspective` and `inspect_pixels`. A solid lying on its side is refused too.
 
 ## Key rules
@@ -64,7 +65,7 @@ Camera `iso`. Guides: one ellipse at the rim. `block_out`: a cup (radius 14, top
 It returns `camera: null` and a verdict. Organic art (animals, people, plants) has no long straight edges, and perspective drawings give converging edges (`parallel: false`, vanishing points reported, no camera forced). Then:
 - run it on one box-like object only (a crate, a wall) with `region`, or on the coins and rims (flat ellipses give the elevation: height / width = sin(elevation)); or
 - choose the camera by hand: `"iso"` or `"30,45"` for strategy and props, a lower elevation (`"20,30"`) for side-on scenes, a higher one (`"45,45"`) for maps. Then use the same camera for every object in the scene.
-Build rounded organic bodies from spheres and frustums and carve; the check still applies to any box-like props.
+Build rounded organic bodies from spheres and frustums and carve (for a figure whose silhouette is already drawn, `shade_volumes` shades it as round forms under one light: topic `characters`); the check still applies to any box-like props.
 
 ## Known limits
 - `block_out` draws only upright round solids: cylinder, frustum, cup, disc, sphere. Boxes, chests, mounds and solids lying on their side were removed because their edges came out with jaggies the pixel check flagged; use the guides and `draw_iso_box` / `draw_oblique_box`.

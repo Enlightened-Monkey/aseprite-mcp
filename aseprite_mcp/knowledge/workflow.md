@@ -67,7 +67,13 @@ A game character usually covers about 0.5-4% of the screen area. 2-3% feels comf
 Default frame counts and timings are in the `animation` topic.
 
 ## Scenes and key art
-A scene, loading screen or key art starts with light, dark and placement, not with pixels: grey layouts first (`value_study`), then the subject's place and contrast (`check_composition`), the screen shapes (`preview_crops`), and proof that existing art survived each edit (`compare_versions`). Read topic `composition` before you start.
+A scene, loading screen or key art starts with light, dark and placement, not with pixels: grey layouts first (`value_study`), then the subject's place and contrast (`check_composition`), the screen shapes (`preview_crops`), and proof that existing art survived each edit (`compare_versions`). Read topic `composition` before you start, and `characters` for the figures in it (`shade_volumes`, `check_grounding`; `vanishing_guides` for true perspective).
+
+### Revising a finished scene
+- One version, one file; never overwrite the original. Prove with `compare_versions` that only the intended area changed.
+- Late whole-picture steps (filters, repairs, colour remaps) must not touch the figures in front: run them without the figure layers.
+- Reopen the saved file and compare it with the approved picture.
+- Look at it at game size, and enlarged at every contact point (`check_grounding` for the feet).
 
 ## Working on an existing sprite
 - Lock what must survive first: `set_layer(filename, layer_name, locked=true)`. No tool or script can then change its pixels; unlock with `locked=false`.
@@ -95,4 +101,4 @@ Order that works: layers in order, then `compare_to_reference`, then damage (`pr
 Finished means: a closed dark outline around the whole silhouette, no edge cut off by a straight line, one ramp per material, broad calm colour areas, and no stray pixels. The `cleanup` topic describes each point.
 
 ## Tools in this MCP
-`analyze_structure`, `extract_lineart`, `recolor_lineart`, `analyze_style`, `cleanup_sprite`, `draw_clean_line`, `draw_smooth_curve`, `outline_sprite`, `antialias_lines`, `dither_fill`, `gradient_map`, `reduce_colors`, `create_canvas`, `add_layer`, `set_layer_opacity`, `set_layer_visibility`, `generate_color_ramp`, `analyze_palette`, `set_palette`, `draw_path`, `draw_line`, `draw_pixels`, `fill_area`, `outline_cel`, `suggest_outline_color`, `shade_color`, `replace_color`, `quantize_to_palette`, `lint_pixel_art`, `readability_preview`, `export_frame`, `copy_frame`, `move_region`, `set_frame_duration`, `set_tag`, `audit_animation`, `compare_frames`, `render_onion_skin`, `animation_workflow_guide`, `pixel_art_guide`, `compare_to_reference`, `match_to_reference`, `list_elements`, `propose_fixes`, `apply_fixes`, `read_pixel_map`, `write_pixel_map`, `view_region`, `replace_colors_in_region`, `paint_many`, `layer_report`, `organize_layers`, `split_layer`, `value_study`, `check_composition`, `preview_crops`, `compare_versions`.
+`analyze_structure`, `extract_lineart`, `recolor_lineart`, `analyze_style`, `cleanup_sprite`, `draw_clean_line`, `draw_smooth_curve`, `outline_sprite`, `antialias_lines`, `dither_fill`, `gradient_map`, `reduce_colors`, `create_canvas`, `add_layer`, `set_layer_opacity`, `set_layer_visibility`, `generate_color_ramp`, `analyze_palette`, `set_palette`, `draw_path`, `draw_line`, `draw_pixels`, `fill_area`, `outline_cel`, `suggest_outline_color`, `shade_color`, `replace_color`, `quantize_to_palette`, `lint_pixel_art`, `readability_preview`, `export_frame`, `copy_frame`, `move_region`, `set_frame_duration`, `set_tag`, `audit_animation`, `compare_frames`, `render_onion_skin`, `animation_workflow_guide`, `pixel_art_guide`, `compare_to_reference`, `match_to_reference`, `list_elements`, `propose_fixes`, `apply_fixes`, `read_pixel_map`, `write_pixel_map`, `view_region`, `replace_colors_in_region`, `paint_many`, `layer_report`, `organize_layers`, `split_layer`, `value_study`, `check_composition`, `preview_crops`, `compare_versions`, `shade_volumes`, `check_grounding`, `vanishing_guides`.

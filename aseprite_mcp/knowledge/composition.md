@@ -9,6 +9,10 @@ Clean pixels do not save a picture whose subject is lost. Decide light, dark and
 - Three or four big tone masses of clearly different size: big, medium, small. Equal sizes and even spacing look mechanical.
 - Depth: the nearest layer is darkest and simplest, and each step back is paler, cooler and lower in contrast.
 - One light source. A second glow, or a bright outline far from the subject, competes with it.
+- **One horizon and one camera for the whole scene.** Check with guides (`draw_perspective_guides`; `vanishing_guides` in true perspective) in every revision, not once.
+- Every platform or stop on a route has a job. The goal is far, grouped and brightest. Repeated objects vary in size, height and tilt; one strong prop beats three alike.
+- **Less is calmer**: remove before you add. Paths bend and vary in width. Man-made things are slightly crooked.
+- Props take the scene's light, not an outline of their own. Characters: topic `characters` (`shade_volumes`, `check_grounding`).
 - **Simplify by squinting, not by redrawing.** To judge an existing picture with less detail, blur or group its own tones (`value_study`). Replacing an artist's drawing with flat geometric shapes throws away its perspective, gesture and movement, and looks like a slide.
 - **Restore, do not redraw.** On someone else's art, move, crop and recolour their pixels before you paint new ones. Lock what must stay and prove it with `compare_versions`.
 
@@ -21,6 +25,7 @@ Clean pixels do not save a picture whose subject is lost. Decide light, dark and
 | 4 | The person picks one | | They picked it. Do not start colour before |
 | 5 | Colour with the same tones | `value_study` again | The grey picture has not changed |
 | 6 | Pixel clean-up | `inspect_pixels`, `lint_pixel_art` | No certain fault left |
+| 6b | Figures stand and edges agree | `check_grounding`, `vanishing_guides` | `pass`, and it looks right enlarged |
 | 7 | Every screen shape | `preview_crops` | Nothing important is cut or covered |
 
 ## 2. Placement
@@ -51,4 +56,4 @@ Clean pixels do not save a picture whose subject is lost. Decide light, dark and
 Numbers from the tools show where to look. They cannot say whether a picture is good.
 
 ## Tools in this MCP
-`value_study`, `check_composition`, `preview_crops`, `compare_versions`, `readability_preview`, `view_region`, `inspect_pixels`, `lint_pixel_art`, `import_image_as_layer`, `create_slice`.
+`value_study`, `check_composition`, `preview_crops`, `compare_versions`, `shade_volumes`, `check_grounding`, `vanishing_guides`, `draw_perspective_guides`, `readability_preview`, `view_region`, `inspect_pixels`, `lint_pixel_art`, `import_image_as_layer`, `create_slice`.

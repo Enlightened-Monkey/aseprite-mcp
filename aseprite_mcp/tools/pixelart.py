@@ -322,7 +322,7 @@ async def pixel_art_guide(topic: str = "core") -> str:
     """Pixel-art technique guide: rules of thumb with concrete numbers.
 
     Read "core" first, then the topic you are about to work on. Topics:
-    core, workflow, composition, construction, style, lineart, antialiasing, color,
+    core, workflow, composition, characters, construction, style, lineart, antialiasing, color,
     readability, dithering, perspective, cleanup, subpixel, animation.
 
     Args:

@@ -75,11 +75,17 @@
 - Block organic forms with a few ovals on a sketch layer, trace their union as the silhouette, then add masses, details and light.
 - Put objects side by side to compare top/front ratio, slope and light direction. If an object seen from one view can be misread, change its silhouette.
 
+## True perspective (illustrations)
+- One horizon, at eye level. Level edges that are parallel in the world meet in one point ON it; sloped or falling edges have their own point above or below.
+- `vanishing_guides(filename, horizon, points)` draws the horizon and lines from each vanishing point (they may lie off the canvas) through your points, on the guide layer, and measures listed `edges`: the miss in px and degrees. Run it in every revision.
+- The camera tools (`recognize_perspective`, `check_perspective`, `draw_perspective_guides`) stay parallel: they do not use vanishing points.
+- Known limits of `vanishing_guides`: you give the edges as numbers, it does not find them in the art; a very short edge can point far off and still be within the pixel tolerance (read `miss_deg`); it does not check that sizes shrink correctly with distance.
+
 ## The camera as numbers
 - Elevation e (0 = side view, 90 = top view) and yaw (the turn about the vertical axis). Edges receding to the right rise sin e * tan(yaw) px per px across, edges receding to the left rise sin e / tan(yaw), and a level circle is an ellipse of height / width = sin e. Isometric is e 30, yaw 45: both slopes 0.5.
 - Pass a camera as `"iso"`, as `"elevation,yaw"` or as the string `recognize_perspective` returned. Round a recognised camera to a named one when it is within about 1 degree: odd values lose the exact runs.
 - Drawn objects whose receding edges rise at the wrong slope (planks on a lid, a roof line, a table edge) look wrong even when every pixel is clean. `check_perspective` lists them with the drift in px.
-- Converging edges (true perspective) are reported by `recognize_perspective` with their vanishing point and no camera. Game art is parallel: redraw such edges parallel, or accept that no camera applies.
+- Converging edges (true perspective) are reported by `recognize_perspective` with their vanishing point and no camera. Game art is parallel: redraw such edges parallel. In an illustration meant to converge, check them with `vanishing_guides`.
 
 ## Building with the construction tools
 1. `recognize_perspective` on a finished reference (or `region` on one box-like object) gives the camera; no evidence means choosing it by hand.
@@ -98,4 +104,4 @@
 7. Verify with `check_projection_lines` (every receding step keeps the rhythm) and `check_perspective` (every long edge keeps the slope).
 
 ## Tools in this MCP
-`recognize_perspective`, `check_perspective`, `draw_perspective_guides`, `block_out`, `draw_on_face`, `inspect_pixels`, `draw_iso_floor`, `draw_iso_box`, `draw_projection_line`, `skew_to_projection`, `draw_oblique_box`, `draw_topdown_block`, `draw_projection_grid`, `check_projection_lines`, `draw_line`, `draw_line_at`, `draw_polygon`, `draw_path`, `draw_ellipse_at`, `fill_area`, `create_tilemap_layer`, `set_tiles`, `draw_on_tile`, `get_tilemap_info`, `add_layer` (grid and sketch layers), `set_layer_opacity`, `offset_cel_positions` (parallax), `lint_pixel_art` (jaggy runs), `readability_preview`.
+`recognize_perspective`, `check_perspective`, `draw_perspective_guides`, `vanishing_guides`, `check_grounding` (does a figure stand on the ground), `block_out`, `draw_on_face`, `inspect_pixels`, `draw_iso_floor`, `draw_iso_box`, `draw_projection_line`, `skew_to_projection`, `draw_oblique_box`, `draw_topdown_block`, `draw_projection_grid`, `check_projection_lines`, `draw_line`, `draw_line_at`, `draw_polygon`, `draw_path`, `draw_ellipse_at`, `fill_area`, `create_tilemap_layer`, `set_tiles`, `draw_on_tile`, `get_tilemap_info`, `add_layer` (grid and sketch layers), `set_layer_opacity`, `offset_cel_positions` (parallax), `lint_pixel_art` (jaggy runs), `readability_preview`.

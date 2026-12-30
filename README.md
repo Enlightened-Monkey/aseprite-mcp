@@ -2,7 +2,7 @@
 
 A Python MCP server that gives AI assistants full control over [Aseprite](https://www.aseprite.org/) for creating pixel art and animated sprites.
 
-**175 tools** — canvas, drawing, layers, animation, palettes, effects, slices, tilemaps, exports, visual-feedback/analysis tools, pixel-art linting and style analysis, construction-first tools (camera recognition and check, round solids, drawing on their faces, a strict pixel check), whole-picture checks (grey value study, subject placement and contrast, screen crops, before/after comparison), a finishing toolkit (review-and-apply clean-up fixes, matching a rough sprite to a finished one, layer tidy-up, text-grid pixel editing) and a raw Lua escape hatch. The tool set is designed so an LLM has everything it needs to produce *good* pixel art, not just primitives: shading ramps with hue shifting, ordered dithering, outlines, retro palette presets with quantization, onion-skin renders, and frame diffing for animation work.
+**178 tools** — canvas, drawing, layers, animation, palettes, effects, slices, tilemaps, exports, visual-feedback/analysis tools, pixel-art linting and style analysis, construction-first tools (camera recognition and check, round solids, drawing on their faces, a strict pixel check), whole-picture checks (grey value study, subject placement and contrast, screen crops, before/after comparison), figures in a scene (shading a silhouette as round forms, a check that the feet rest on the ground, vanishing-point guides for true perspective), a finishing toolkit (review-and-apply clean-up fixes, matching a rough sprite to a finished one, layer tidy-up, text-grid pixel editing) and a raw Lua escape hatch. The tool set is designed so an LLM has everything it needs to produce *good* pixel art, not just primitives: shading ramps with hue shifting, ordered dithering, outlines, retro palette presets with quantization, onion-skin renders, and frame diffing for animation work.
 
 ## Example: a swordsman, drawn and animated by Claude
 
@@ -46,11 +46,12 @@ Both were created end-to-end by Claude Fable 5 through this server's MCP tools �
 | [Quality](#quality) | 4 | Validate and sanitize animation consistency |
 | [Scene](#scene) | 1 | Copy layers between sprite files |
 | [Preview & Guide](#preview--guide) | 3 | Local HTTP preview server, workflow guide |
-| [Construction & strict check](#construction--strict-check) | 6 | Recognise or check the camera, draw perspective guides, block out round solids, draw on their faces, find exact pixel faults |
+| [Construction & strict check](#construction--strict-check) | 7 | Recognise or check the camera, draw perspective and vanishing-point guides, block out round solids, draw on their faces, find exact pixel faults |
 | [Pixel maps & region edits](#pixel-maps--region-edits) | 5 | Read and write a region as a text grid, zoomed views, exact colour swaps, batched shapes |
 | [Clean-up proposals](#clean-up-proposals) | 3 | Name the parts of a sprite, propose fixes, apply the ones the agent accepts |
 | [Reference matching](#reference-matching) | 2 | Measure a rough sprite against a finished one, recolour it onto the reference's ramps |
 | [Composition](#composition) | 4 | Grey value study, subject placement and contrast, screen crops, before/after comparison with locked layers |
+| [Figures in a scene](#figures-in-a-scene) | 2 | Shade a silhouette as round forms under one light, check that the feet rest on the ground |
 | [Layer organisation](#layer-organisation) | 3 | Report on layers, tidy structure in one transaction, split a layer into its parts |
 | [Scripting](#scripting) | 1 | Raw Lua escape hatch for anything not covered above |
 
@@ -319,7 +320,7 @@ Pixel-art technique knowledge and checks. Algorithms run in Python on the frame'
 | `analyze_structure` | Detects line art by shape (outline vs inner lines, width, coverage, gaps, line colours) and the role of every pixel (AA, base/shadow/highlight per part, dither, detail); role-map image. Linter and clean-up use it for line rules |
 | `extract_lineart` | Moves detected line art to its own layer and fills its place with neighbouring colours |
 | `recolor_lineart` | Coloured line art (darkest shade of each part), tinted near-black or one colour; outline only, inner only or all |
-| `pixel_art_guide` | Rules of thumb with numbers per topic: workflow, composition, construction, style, lineart, antialiasing, color, readability, dithering, perspective, cleanup, subpixel, animation (also served as `pixelart://guide/{topic}` resources) |
+| `pixel_art_guide` | Rules of thumb with numbers per topic: workflow, composition, characters, construction, style, lineart, antialiasing, color, readability, dithering, perspective, cleanup, subpixel, animation (also served as `pixelart://guide/{topic}` resources) |
 
 ### Construction & strict check
 
@@ -332,6 +333,7 @@ Build like a sculptor: camera, guides, plain solids, carve, shade per face, deta
 | `draw_perspective_guides` | Thin receding and vertical guide lines through points, a box cage and ellipse guides, on their own layer (never mixed into art layers) |
 | `block_out` | Upright round solids (cylinder, frustum, cup, disc, sphere) in the camera, one layer each, hidden parts hidden, flat tones by face and light, ellipses and walls drawn from clean pixel lines, optional 1 px outline. Any other kind (box, chest, mound) is refused with the list of kinds, and so is a solid lying on its side. Returns every named face with its box, corners and size |
 | `draw_on_face` | Lines, rectangles, strip rows (staves, bands), points and ellipses in a round solid's face coordinates (side: arc length and height; top: from the centre), clipped to the visible part, so bands follow the curve exactly. Not for spheres |
+| `vanishing_guides` | True perspective (illustrations): horizon and guide lines to named vanishing points, which may lie off the canvas, on their own layer; measures listed edges (miss in px and degrees) and warns when a level point is off the horizon. It does not find edges in the art; the other camera tools stay parallel. Algorithm in `pixelart/vanishing.py` |
 | `inspect_pixels` | Strict check with exact pixels: `double_outline`, `doubled_pixel`, `jaggy`, `stray_pixel`, `outline_gap`, each classified `fix` (certain) or `look` (needs an eye). `pass` means no `fix`. Numbered enlarged picture; with `reference` also the finished sprite's own rate per 100 contour px |
 
 ### Composition
@@ -343,6 +345,14 @@ Scenes and key art: clean pixels do not save a picture whose subject is lost (`p
 | `check_composition` | Subject against thirds or golden guides, lightness against its surroundings per side (as drawn and as visible), up to 5 competing spots, what overlays cover and what the view edge cuts |
 | `preview_crops` | What each screen size sees of a canvas larger than the view, at 1:1: coverage, cut layers, overlays; never resampled |
 | `compare_versions` | Layer by layer: unchanged, moved, recoloured, repainted, added, removed; `locked` layers give a pass or fail; new colours, soft pixels and stray pixels |
+
+### Figures in a scene
+Keep the artist's shapes, shade volumes, stand the figure on the ground (`pixel_art_guide("characters")`, which lists the known limits). Algorithms live in `aseprite_mcp/pixelart/{volumes,grounding}.py`.
+
+| Tool | Description |
+|------|-------------|
+| `shade_volumes` | Takes a flat silhouette layer plus a few forms (ellipsoids, tapering capsules; parts in front stay crisp), one light, optional creases and occluders, and writes flat tones of your 3-12 colour ramp to a NEW layer with exactly the same alpha. No dithering; reports the share of each tone and warns when the figure looks bruised or flat. Smooth forms only: no texture or folds |
+| `check_grounding` | Looks under each foot in the ground layers (the figure is ignored): support share and `stands` / `partly over the edge` / `in the air`, plus the smallest move that fixes it. Cannot tell that a foot is sunk in, and needs foot boxes when a tail or hand hangs as low as the feet. Changes nothing |
 
 ### Locked layers
 Lock the art that must survive with `set_layer(filename, layer_name, locked=true)` (or in Aseprite): no tool of this server, `run_lua_script` included, can change, move or delete the pixels of a locked layer or of a layer in a locked group. Such a call fails and the file stays as it was. Renaming, reordering and regrouping stay allowed while the layer stays locked (only `set_layer(..., locked=false)` unlocks). Frames: `add_frame`, `add_frames`, `duplicate_frame_range`, `copy_frame` to a new frame, `delete_frame` and `build_loop` work on whole frames and are allowed; `copy_frame` onto an existing frame and `propagate_frame_to_range` are refused when they would change a locked cel. `crop_canvas` (cuts at the new border) and `set_color_mode` are allowed.
@@ -419,7 +429,7 @@ You have a rough sprite (say AI-generated) and one sprite of the same set that i
 
 ## Recommended Workflow for LLMs
 
-0. **Read the rules**: `pixel_art_guide("workflow")` (and `"construction"` for anything with a camera), then the guide for whatever you are about to do.
+0. **Read the rules**: `pixel_art_guide("workflow")` (`"construction"` for anything with a camera, `"characters"` for a figure in a scene), then the guide for whatever you are about to do.
 1. **Plan the palette first**: `generate_color_ramp` for each material (skin, armor, blade), or `apply_palette_preset` for a retro look.
 2. **Build in layers**: background / body / equipment / effects, so parts can be animated and edited independently.
 3. **Draw coarse to fine**: silhouette with `draw_rectangle_at` / `draw_ellipse_at` / `fill_area_at`, then refine with `draw_pixels_at`.
