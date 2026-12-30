@@ -48,6 +48,47 @@ def test_mirroring_the_light_mirrors_the_result_and_two_runs_are_identical():
     assert (shade(mask, [ball()], [0.8, -0.4, 0.5])[0] == right).all()
 
 
+def capsule(a, b, radius, **kw):
+    return {"kind": "capsule", "from": a, "to": b, "radii": [radius, radius], "separate": True, **kw}
+
+
+def test_two_tones_do_not_turn_the_ends_of_a_limb_dark():
+    yy, xx = np.mgrid[0:64, 0:64] + 0.5
+    limb = np.hypot(xx - 32, yy - np.clip(yy, 36, 52)) < 7
+    body = np.hypot(xx - 32, yy - 20) < 16
+    forms = [{"kind": "ellipsoid", "center": [32, 20], "radii": [16, 16]}, capsule([32, 36], [32, 52], 7)]
+    tone = shade(body | limb, forms, [0.3, -0.2, 1], tones=2)[0]
+    ends = limb & ~body & ((yy < 36) | (yy > 52))
+    assert (tone[ends] == 1).sum() > ends.sum() / 3
+
+
+@pytest.mark.parametrize("length", [0, 4])     # no longer than the radius: a ball, which keeps its highlight
+@pytest.mark.parametrize("tones", [2, 3, 5])
+def test_a_capsule_as_short_as_a_ball_gets_the_lightest_tone(tones, length):
+    tone = shade(disc(), [capsule([32, 32], [32, 32 + length], 24)], [1, -1, 1], tones=tones)[0]
+    x, y = centre_of(tone, tones - 1)
+    assert x > 32 and y < 36
+
+
+@pytest.mark.parametrize("tones", range(2, 13))
+def test_every_tone_count_on_a_figure_with_a_limb_and_a_crease(tones):
+    def figure(flip):
+        x = lambda v: 64 - v if flip else v
+        forms = [{"kind": "ellipsoid", "center": [x(30), 24], "radii": [20, 16]},
+                 capsule([x(36), 30], [x(42), 56], 6)]
+        return shade(mask[:, ::-1] if flip else mask, forms, [-1 if flip else 1, -1, 1], tones=tones,
+                     creases=[{"points": [[x(18.5), 28.5], [x(30.5), 28.5]]}])[0]
+
+    yy, xx = np.mgrid[0:64, 0:64] + 0.5
+    t = np.clip(((xx - 36) * 6 + (yy - 30) * 26) / (6 * 6 + 26 * 26), 0, 1)
+    mask = (((xx - 30) / 20) ** 2 + ((yy - 24) / 16) ** 2 < 1) | (np.hypot(xx - 36 - 6 * t, yy - 30 - 26 * t) < 6)
+    tone = figure(False)
+    assert ((tone >= 0) == mask).all() and tone.max() < tones
+    assert (figure(False) == tone).all() and (figure(True) == tone[:, ::-1]).all()
+    lit, dark = tone >= (tones + 1) // 2, (tone >= 0) & (tone < tones // 2)
+    assert np.nonzero(lit)[1].mean() > np.nonzero(dark)[1].mean()
+
+
 def test_the_order_of_the_blended_forms_does_not_change_the_result():
     forms = [ball(radius=14, center=[22, 32]), ball(radius=18, center=[40, 32])]
     mask = disc()

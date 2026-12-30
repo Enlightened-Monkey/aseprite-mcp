@@ -391,8 +391,10 @@ def shade(silhouette: np.ndarray, forms: list[dict], light, tones: int, creases=
         v = _lambert(z, light)
         weight = _blur(here.astype(float), 2)      # smooth within the part only, so its border stays crisp
         v = _blur(np.where(here, v, 0.0), 2) / np.maximum(weight, 1e-9)
-        if n and forms[front[n - 1]]["kind"] == "capsule":       # a lit dot on its round end reads as a knob
-            limb = forms[front[n - 1]]
+        limb = forms[front[n - 1]] if n else None
+        # A lit dot on a limb's round end reads as a knob. Not with 2 tones (the whole end would be the dark one),
+        # nor on a capsule no longer than it is thick, which is a ball and keeps its highlight.
+        if n and tones > 2 and limb["kind"] == "capsule" and math.dist(limb["a"], limb["b"]) > max(limb["radii"]):
             t = _segment(xx[window], yy[window], limb["a"], limb["b"])[1]
             v = np.where((t <= 0) | (t >= 1), np.minimum(v, steps[-1] - 1e-6), v)
         value[window][here] = v[here]
