@@ -85,7 +85,7 @@
 - Elevation e (0 = side view, 90 = top view) and yaw (the turn about the vertical axis). Edges receding to the right rise sin e * tan(yaw) px per px across, edges receding to the left rise sin e / tan(yaw), and a level circle is an ellipse of height / width = sin e. Isometric is e 30, yaw 45: both slopes 0.5.
 - Pass a camera as `"iso"`, as `"elevation,yaw"` or as the string `recognize_perspective` returned. Round a recognised camera to a named one when it is within about 1 degree: odd values lose the exact runs.
 - Drawn objects whose receding edges rise at the wrong slope (planks on a lid, a roof line, a table edge) look wrong even when every pixel is clean. `check_perspective` lists them with the drift in px.
-- Converging edges (true perspective) are reported by `recognize_perspective` with their vanishing point and no camera. Game art is parallel: redraw such edges parallel. In an illustration meant to converge, check them with `vanishing_guides`.
+- Converging edges (true perspective) are reported by `recognize_perspective` with their vanishing point and no camera. Game art is parallel: redraw such edges parallel, or accept that no camera applies. In an illustration meant to converge, check them with `vanishing_guides`.
 
 ## Building with the construction tools
 1. `recognize_perspective` on a finished reference (or `region` on one box-like object) gives the camera; no evidence means choosing it by hand.

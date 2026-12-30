@@ -77,7 +77,8 @@ async def shade_volumes(
     """Shade a flat silhouette as round forms under one light, on a NEW layer of flat tones.
 
     Describe the body with a few overlapping forms; the tool lights them, joins them smoothly and cuts the result
-    into a few wide tones of your ramp. The source layer is only read: its non-transparent pixels are the
+    into a few tones of your ramp in uneven steps: the middle tone is widest, the shadow side wider than the light
+    side, the darkest and lightest are small accents. The source layer is only read: its non-transparent pixels are the
     silhouette, and the new layer (directly above it) has exactly that alpha. No dithering.
 
     Forms (JSON list, canvas px, [0, 0] = top-left corner of the canvas):
@@ -176,12 +177,14 @@ async def shade_volumes(
 def _boxes(text: str) -> list[list[int]] | None:
     if not text.strip():
         return None
+    def whole(values):    # type(), so that true and false are no numbers; the bound keeps sums small
+        return all(type(v) is int and abs(v) <= VO.MAX_NUMBER for v in values)
+
     value = _json(text, "feet")
-    if isinstance(value, list) and len(value) == 4 and all(isinstance(v, int) for v in value):
+    if isinstance(value, list) and len(value) == 4 and whole(value):
         value = [value]
     if not (isinstance(value, list) and value and all(
-            isinstance(b, list) and len(b) == 4 and all(isinstance(v, int) for v in b) and b[2] > 0 and b[3] > 0
-            for b in value)):
+            isinstance(b, list) and len(b) == 4 and whole(b) and b[2] > 0 and b[3] > 0 for b in value)):
         raise ValueError("feet must be a JSON list of [x, y, width, height] boxes in whole canvas pixels")
     return value
 

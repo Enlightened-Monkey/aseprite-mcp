@@ -70,6 +70,7 @@ def test_guides_run_to_far_points_and_only_fill_empty_pixels():
     (lambda: VA.parse_edges([{"edge": [1, 2, 3, 4]}], VPS), '"to" must name'),
     (lambda: VA.parse_edges([{"edge": [1, 2, 3], "to": "main"}], VPS), "list of 4"),
     (lambda: VA.parse_edges([[1, 2, 3, 4]], VPS), "edge 1"),
+    (lambda: VA.parse_edges([{"edge": [1, 2, 3, 4], "to": ["main"]}], VPS), '"to" must name'),
     (lambda: VA.parse_through([[1]]), "list of 2"),
     (lambda: VA.judge([], VPS, -1), "tolerance"),
 ])

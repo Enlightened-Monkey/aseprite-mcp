@@ -25,6 +25,7 @@ A figure someone else drew, or one you are finishing, goes wrong in the same way
 - Give the source layer a flat silhouette and describe it with few forms: one ellipsoid for the body, one for the head, a capsule per limb. A leg in front of a belly is `"separate": true`.
 - `light` points towards the light: x right, y down, z to the viewer. `"-1,-1,1"` is from the upper left, in front.
 - Read `warnings`. Bruised: raise z. Flat: lower z or give the forms more depth. Many `uncovered_px`: the forms do not follow the silhouette yet.
+- The tones are cut in uneven steps: the middle one is widest (give it the local colour), the shadow side wider than the light side, the darkest and lightest are small accents.
 - About 5 tones reads calm; 3-4 for small sprites. More tones give more, narrower bands.
 - The result is a new layer of flat tones: a base to draw on, not a finished figure. The cool edge, texture, folds and face are yours.
 
@@ -34,7 +35,7 @@ A figure someone else drew, or one you are finishing, goes wrong in the same way
 - Dotted grass and flat slabs of earth look like noise.
 
 ## Known limits
-- `shade_volumes`: forms are smooth, so it draws no texture or folds; only creases and occluders make lines and shade, and forms shade each other only across a separate part; a form much steeper than its neighbour gives narrow bands along the step (lower its `lift`); a narrow limb with many tones has 1-2 px bands; where a part crosses a tone it may have only a short contact line or none; one frame per call, art outside the canvas is left out.
+- `shade_volumes`: forms are smooth, so it draws no texture or folds; only creases and occluders make lines and shade, and forms shade each other only across a separate part; the round ends of a separate capsule never get the lightest tone; very large figures are refused (window area x forms, counted as at least 8, up to 32 million); a form much steeper than its neighbour gives narrow bands along the step (lower its `lift`); a narrow limb with many tones has 1-2 px bands; where a part crosses a tone it may have only a short contact line or none; one frame per call, art outside the canvas is left out.
 - `check_grounding`: it cannot tell that a foot is sunk into the ground, nor whether a foot is at the right depth on a floor seen from above; a tail or hand hanging as low as the feet is read as a foot, and a belly sagging below the tops of short legs may be too (pass `feet` boxes); the proposed move is for the sole and does not check that the rest of the figure fits there.
 
 ## Tools in this MCP

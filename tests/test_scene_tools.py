@@ -172,9 +172,16 @@ def test_grounding_without_feet_or_ground_is_a_plain_no(sprite):
     air = reply(run(S.check_grounding(sprite, "body", "blank")))
     assert not none["pass"] and "no feet" in none["verdict"] and not air["pass"] and "no ground" in air["verdict"]
     assert run(S.check_grounding(sprite, "body", "nowhere")).startswith("Failed to check grounding")
-    assert run(S.check_grounding(sprite, "body", "ledge", feet="[[1, 2]]")).startswith("Failed")
+    for feet in ("[[1, 2]]", "[[true, 2, 3, 4]]", "[[1000000000000000000000000000000, 0, 4, 4]]", '{"a": 1}'):
+        assert run(S.check_grounding(sprite, "body", "ledge", feet=feet)).startswith("Failed to check grounding: feet"), feet
     assert run(S.check_grounding(sprite, "body", "ledge", search=99)).startswith("Failed")
     assert run(S.check_grounding(f"{DIR}/nope.aseprite", "body", "ledge")).startswith("Failed")
+
+
+@pytest.mark.parametrize("horizon, drawn", [(47.3, True), (-0.4, True), (47.5, False), (-0.6, False)])
+def test_the_horizon_warning_agrees_with_what_is_drawn(sprite, horizon, drawn):
+    res = reply(run(P.vanishing_guides(sprite, horizon, '{"a": {"at": [200, 20], "level": false}}')))
+    assert (res["pixels"] > 0) == drawn and any("was not drawn" in w for w in res["warnings"]) != drawn
 
 
 def test_vanishing_guides_go_on_their_own_layer_and_measure_edges(sprite):

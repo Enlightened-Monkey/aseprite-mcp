@@ -312,7 +312,7 @@ async def vanishing_guides(
         drawn = _write_guides(filename, layer_name, frame_index, canvas,
                               lambda img: VA.draw_guides(img, horizon, vps, starts))
         warnings = VA.horizon_warnings(vps, horizon)
-        if not 0 <= horizon <= canvas.shape[0] - 1:
+        if not 0 <= VA.row_of(horizon) < canvas.shape[0]:
             warnings.append("the horizon is off the canvas and was not drawn")
         res.update(layer=layer_name, pixels=drawn, warnings=warnings)
         rows = [(e, name, VA.judge_edge(e, vps[name], tolerance)) for e, name in judged]

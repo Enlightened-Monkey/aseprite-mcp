@@ -51,7 +51,7 @@ def parse_edges(edges, points: dict) -> list[tuple[list[float], str]]:
         if not isinstance(e, dict) or set(e) - {"edge", "to"} or "edge" not in e:
             raise ValueError(f'edge {n} must be {{"edge": [x1, y1, x2, y2], "to": "<point name>"}}')
         name = e.get("to", next(iter(points)) if len(points) == 1 else None)
-        if name not in points:
+        if not isinstance(name, str) or name not in points:
             raise ValueError(f'edge {n}: "to" must name a vanishing point ({", ".join(points)}), got {name!r}')
         out.append((_numbers(e["edge"], f"edge {n}", 4), name))
     return out
@@ -120,6 +120,11 @@ def _clip_ray(origin, to, w: int, h: int):
              min(h - 1, max(0, round(origin[1] + t * (to[1] - origin[1]))))) for t in (low, high)]
 
 
+def row_of(horizon: float) -> int:
+    """The canvas row the horizon is drawn on."""
+    return math.floor(horizon + 0.5)
+
+
 def draw_guides(img: np.ndarray, horizon: float, points: dict, through=()) -> int:
     """Horizon, a cross on each vanishing point on the canvas, and from each point a line through each `through`
     point to the canvas edge. Only transparent pixels of img are written; returns how many."""
@@ -130,7 +135,7 @@ def draw_guides(img: np.ndarray, horizon: float, points: dict, through=()) -> in
         if 0 <= x < w and 0 <= y < h:
             layer[y, x] = colour
 
-    row = math.floor(horizon + 0.5)
+    row = row_of(horizon)
     if 0 <= row < h:
         layer[row, :] = HORIZON_COLOR
     for n, (x, y, _) in enumerate(points.values()):

@@ -15,8 +15,10 @@ MAX_FORMS, MAX_CREASES, MAX_POINTS = 64, 32, 200
 MAX_NUMBER = 100_000     # coordinates and sizes beyond this are a typing slip
 WRAP = 0.3               # light wraps this far past the terminator, so the shadow side is not all one tone
 FALLOFF = 1.0            # outside a form its height drops this much per px: an uncovered pixel reads as the form's side
-BOUNCE = 0.3             # reflected light on the edge that faces away (share of the whole value range)
+BOUNCE = 0.15            # reflected light on the edge that faces away (share of the whole value range)
 CAST = 1.5               # tones taken off where an occluder's shade is full
+MAX_WORK = 32_000_000    # window px x forms (at least 8): above this shading takes many seconds and gigabytes
+MAX_CREASE_WORK = 50_000_000   # px looked at to draw all the creases
 NEIGHBOURS = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1))
 FORM_KEYS = {"ellipsoid": ("kind", "center", "radii", "turn", "depth", "lift", "separate"),
              "capsule": ("kind", "from", "to", "radii", "lift", "separate")}
@@ -49,7 +51,7 @@ def parse_forms(forms) -> list[dict]:
     for n, f in enumerate(forms, 1):
         what = f"form {n}"
         kind = f.get("kind") if isinstance(f, dict) else None
-        if kind not in FORM_KEYS:
+        if not isinstance(kind, str) or kind not in FORM_KEYS:
             raise ValueError(f'{what} needs "kind": "ellipsoid" or "capsule"')
         _keys(f, FORM_KEYS[kind], what)
         separate = f.get("separate", False)
@@ -127,17 +129,47 @@ def _blur(a: np.ndarray, passes: int) -> np.ndarray:
     return a
 
 
-def _lambert(z: np.ndarray, light: np.ndarray) -> np.ndarray:
-    """Tone value (0-1) of a height field: wrapped lambert plus a little light reflected back on the far edge, so
-    the darkest tone lies inside the shadow side and the form turns away round."""
-    gy, gx = np.gradient(_blur(z, 2))
-    norm = np.sqrt(gx * gx + gy * gy + 1)
-    value = np.clip(((light[2] - gx * light[0] - gy * light[1]) / norm + WRAP) / (1 + WRAP), 0, 1)
+def _value(nx, ny, nz, light: np.ndarray) -> np.ndarray:
+    """Light (0-1) on surface normals: wrapped lambert plus a little reflected back on the far edge, so the
+    darkest tone lies inside the shadow side and the form turns away round."""
+    value = np.clip((nx * light[0] + ny * light[1] + nz * light[2] + WRAP) / (1 + WRAP), 0, 1)
     across = float(np.hypot(light[0], light[1]))
     if across > 1e-9:
-        away = np.clip((gx * light[0] + gy * light[1]) / (norm * across), 0, 1)   # slope facing away from the light
-        value = value + BOUNCE * away * (1 - 1 / norm) ** 2
+        away = np.clip(-(nx * light[0] + ny * light[1]) / across, 0, 1)    # turned away from the light
+        value = value + BOUNCE * away * (1 - nz) ** 2
     return value
+
+
+def _lambert(z: np.ndarray, light: np.ndarray) -> np.ndarray:
+    gy, gx = np.gradient(_blur(z, 2))
+    norm = np.sqrt(gx * gx + gy * gy + 1)
+    return _value(-gx / norm, -gy / norm, 1 / norm, light)
+
+
+def _ball() -> np.ndarray:
+    """The light values over a ball lit from the upper left front: how a round form's area spreads over them."""
+    at = (np.arange(200) + 0.5) / 100 - 1
+    x, y = np.meshgrid(at, at)
+    inside = x * x + y * y < 1
+    x, y = x[inside], y[inside]
+    return _value(x, y, np.sqrt(1 - x * x - y * y), np.array([-1, -1, 1]) / math.sqrt(3))
+
+
+BALL = _ball()
+
+
+def _steps(tones: int) -> np.ndarray:
+    """Where the light values are cut into tones: unevenly, the way a painter does it (equal cuts give rings). On a
+    ball the middle tone takes the largest share, the shadow side is wider than the light side, and the darkest and
+    lightest tones are small accents."""
+    if tones == 2:
+        share = np.array([0.4, 0.6])
+    else:
+        middle = tones // 2
+        share = np.array([(0.8 if i < middle else 0.65) ** abs(i - middle) for i in range(tones)])
+        share[0] *= 0.5
+        share[-1] *= 0.3
+    return np.quantile(BALL, np.cumsum(share / share.sum())[:-1])
 
 
 def _shift(mask: np.ndarray, dy: int, dx: int) -> np.ndarray:
@@ -163,10 +195,12 @@ def _shade_of(caster: np.ndarray, away: tuple[float, float], reach: int) -> np.n
     return _blur(total / reach, 1)
 
 
-def _majority(tone: np.ndarray, part: np.ndarray, fixed: np.ndarray, patch: int) -> np.ndarray:
+def _majority(tone: np.ndarray, part: np.ndarray, fixed: np.ndarray, patch: int, lines: np.ndarray) -> np.ndarray:
     """Join patches of one tone smaller than `patch` px (lone pixels, crumbs) to the tone around them in the same part.
 
-    `fixed` pixels (creases, contact lines) are never changed."""
+    `fixed` pixels (creases, contact lines) are never changed and give their tone to nobody; nor does a crease
+    (`lines`) to a pixel beside it, so an area it encloses keeps its own tone. Only a single pixel with no other
+    neighbour takes such a tone."""
     tone = tone.copy()
     for _ in range(12):
         key = np.where(tone >= 0, part * 16 + tone, -1)
@@ -176,15 +210,17 @@ def _majority(tone: np.ndarray, part: np.ndarray, fixed: np.ndarray, patch: int)
             break
         ys, xs = np.nonzero(small)
         ids, mine = np.unique(lab[ys, xs], return_inverse=True)
-        big, any_, other = (np.zeros((len(ids), 16), int) for _ in range(3))
+        big, any_, other, barred = (np.zeros((len(ids), 16), int) for _ in range(4))
         for dy, dx in NEIGHBOURS:
             ny, nx = ys + dy, xs + dx
             ok = (ny >= 0) & (nx >= 0) & (ny < tone.shape[0]) & (nx < tone.shape[1])
-            ny, nx, who = ny[ok], nx[ok], mine[ok]
-            same = part[ny, nx] == part[ys[ok], xs[ok]]
-            there = (tone[ny, nx] >= 0) & same & (lab[ny, nx] != ids[who])
-            beyond = (tone[ny, nx] >= 0) & ~same
-            np.add.at(other, (who[beyond], tone[ny[beyond], nx[beyond]]), 1)
+            py, px, ny, nx, who = ys[ok], xs[ok], ny[ok], nx[ok], mine[ok]
+            around = (tone[ny, nx] >= 0) & (lab[ny, nx] != ids[who])
+            no = fixed[ny, nx] | (lines[ny, nx] & ~lines[py, px])
+            same = part[ny, nx] == part[py, px]
+            for counted, where in ((barred, around & no), (other, around & ~no & ~same)):
+                np.add.at(counted, (who[where], tone[ny[where], nx[where]]), 1)
+            there = around & ~no & same
             ny, nx, who = ny[there], nx[there], who[there]
             np.add.at(any_, (who, tone[ny, nx]), 1)
             solid = sizes[lab[ny, nx]] >= patch
@@ -195,7 +231,7 @@ def _majority(tone: np.ndarray, part: np.ndarray, fixed: np.ndarray, patch: int)
         darker = np.where(np.arange(16)[None, :] < own[:, None], any_, 0)
         counts = np.where(big.any(1)[:, None], big, darker)
         alone = ~any_.any(1) & (np.bincount(mine) == 1)     # a single pixel of its part showing: join the next part
-        counts = np.where(alone[:, None], other, counts)
+        counts = np.where(alone[:, None], np.where(other.any(1)[:, None], other, barred), counts)
         new = np.where(counts.any(1), counts.argmax(1), own)
         if np.array_equal(new, own):
             break
@@ -224,7 +260,9 @@ def _contact(tone: np.ndarray, part: np.ndarray, mask: np.ndarray, n: int, tones
     ring = mask & (part == n) & (lowest < tones)
     clash = ring & np.logical_or.reduce([b == tone for b in beside])
     line = ring & np.logical_or.reduce([clash, *_around(clash, False, NEIGHBOURS)])   # never one pixel long
-    tone[line] = np.where(lowest > 0, np.minimum(tone, lowest - 1), 1)[line]
+    highest = np.maximum.reduce([np.where(b < tones, b, -1) for b in beside])
+    lighter = np.minimum(highest + 1, tones - 1)            # against the darkest tone there is only lighter
+    tone[line] = np.where(lowest > 0, np.minimum(tone, lowest - 1), lighter)[line]
     lit = line & (lowest > 0)
     tone[lit] = _darkest(tone, lit, tones)[lit]
     return line
@@ -242,18 +280,49 @@ def _border(tone, part, mask, parts: int, tones: int) -> tuple[np.ndarray, np.nd
     return tone, lines
 
 
-def _crease_mask(crease, xx, yy, x0, y0) -> np.ndarray:
-    mask = np.zeros(xx.shape, bool)
-    points = crease["points"]
-    for a, b in zip(points, points[1:]):
-        if crease["width"] < 1.5:       # a true 1-px line, no doubled corners
-            h, w = mask.shape
-            for x, y in line_points(math.floor(a[0]) - x0, math.floor(a[1]) - y0, math.floor(b[0]) - x0, math.floor(b[1]) - y0):
-                if 0 <= x < w and 0 <= y < h:
-                    mask[y, x] = True
-        else:
-            mask |= _segment(xx, yy, a, b)[0] <= crease["width"] / 2
-    return mask
+def _clip(a, b, low, high):
+    """The piece of the segment a-b inside the rectangle low-high, or None."""
+    enter, leave = 0.0, 1.0
+    for i in (0, 1):
+        d = b[i] - a[i]
+        if not d:
+            if not low[i] <= a[i] <= high[i]:
+                return None
+            continue
+        s, t = sorted(((low[i] - a[i]) / d, (high[i] - a[i]) / d))
+        enter, leave = max(enter, s), min(leave, t)
+    if enter > leave:
+        return None
+    return [tuple(a[i] + t * (b[i] - a[i]) for i in (0, 1)) if 0 < t < 1 else (a if t == 0 else b) for t in (enter, leave)]
+
+
+def _crease_masks(creases, xx, yy, x0, y0) -> list[np.ndarray]:
+    """One mask per crease. Each segment is first cut to the window, so far points cost nothing."""
+    h, w = xx.shape
+    masks, work = [], 0
+    for crease in creases:
+        mask, reach = np.zeros((h, w), bool), crease["width"] / 2 + 1
+        points = crease["points"]
+        for a, b in zip(points, points[1:]):
+            seen = _clip(a, b, (x0 - reach, y0 - reach), (x0 + w + reach, y0 + h + reach))
+            if not seen:
+                continue
+            (ax, ay), (bx, by) = seen
+            thin = crease["width"] < 1.5        # a true 1-px line, no doubled corners
+            left, right = max(0, math.floor(min(ax, bx) - reach) - x0), max(0, math.ceil(max(ax, bx) + reach) - x0)
+            top, bottom = max(0, math.floor(min(ay, by) - reach) - y0), max(0, math.ceil(max(ay, by) + reach) - y0)
+            work += 20 * int(max(abs(bx - ax), abs(by - ay)) + 1) if thin else (right - left) * (bottom - top)
+            if work > MAX_CREASE_WORK:
+                raise ValueError("the creases are too long or too many for one call; use fewer points or shorter creases")
+            if thin:
+                for x, y in line_points(math.floor(ax) - x0, math.floor(ay) - y0, math.floor(bx) - x0, math.floor(by) - y0):
+                    if 0 <= x < w and 0 <= y < h:
+                        mask[y, x] = True
+            else:
+                window = slice(top, bottom), slice(left, right)
+                mask[window] |= _segment(xx[window], yy[window], a, b)[0] <= crease["width"] / 2
+        masks.append(mask)
+    return masks
 
 
 def shade(silhouette: np.ndarray, forms: list[dict], light, tones: int, creases=(), occluder: np.ndarray | None = None):
@@ -274,6 +343,10 @@ def shade(silhouette: np.ndarray, forms: list[dict], light, tones: int, creases=
     margin = reach + 4
     x0, y0 = int(xs.min()) - margin, int(ys.min()) - margin
     w, h = int(xs.max()) + margin + 1 - x0, int(ys.max()) + margin + 1 - y0
+    if max(len(forms), 8) * w * h > MAX_WORK:
+        raise ValueError(f"the figure's {w}x{h} window with {len(forms)} forms is too large to shade: window area x forms "
+                         f"(counted as at least 8) may be {MAX_WORK // 1_000_000} million at most. Use fewer forms or a "
+                         "smaller silhouette")
     yy, xx = np.mgrid[y0:y0 + h, x0:x0 + w] + 0.5
     mask, block = np.zeros((h, w), bool), np.zeros((h, w), bool)
     mask[ys - y0, xs - x0] = True
@@ -308,7 +381,7 @@ def shade(silhouette: np.ndarray, forms: list[dict], light, tones: int, creases=
 
     away = -light[:2] / max(float(np.hypot(*light[:2])), 1e-9) if np.hypot(*light[:2]) > 1e-9 else (0.0, 0.0)
     cast = _shade_of(block, away, reach)
-    value = np.zeros((h, w))
+    value, steps = np.zeros((h, w)), _steps(tones)
     for n, z in enumerate(layers):
         here = mask & (part == n)
         if not here.any():
@@ -318,43 +391,48 @@ def shade(silhouette: np.ndarray, forms: list[dict], light, tones: int, creases=
         v = _lambert(z, light)
         weight = _blur(here.astype(float), 2)      # smooth within the part only, so its border stays crisp
         v = _blur(np.where(here, v, 0.0), 2) / np.maximum(weight, 1e-9)
+        if n and forms[front[n - 1]]["kind"] == "capsule":       # a lit dot on its round end reads as a knob
+            limb = forms[front[n - 1]]
+            t = _segment(xx[window], yy[window], limb["a"], limb["b"])[1]
+            v = np.where((t <= 0) | (t >= 1), np.minimum(v, steps[-1] - 1e-6), v)
         value[window][here] = v[here]
     for n in range(1, len(layers)):                # separate parts shade what lies behind them
         caster = mask & (part == n)
         if caster.any():
             window = _box(caster, reach + 2)
             cast[window] = np.maximum(cast[window], np.where(part[window] < n, _shade_of(caster[window], away, reach), 0))
-    value = value - cast * CAST / tones
-    tone = np.where(mask, np.clip(np.floor(value * tones + 1e-9), 0, tones - 1), -1).astype(int)
+    level = np.interp(value, [0, *steps, 1], np.arange(tones + 1)) - cast * CAST   # in tones
+    tone = np.where(mask, np.clip(np.floor(level + 1e-9), 0, tones - 1), -1).astype(int)
 
     patch = max(3, min(12, size // 16))
     nothing = np.zeros((h, w), bool)
-    tone = _majority(tone, part, nothing, patch)
+    tone = _majority(tone, part, nothing, patch, nothing)
 
     flat, lines = 0, []
     if creases:
-        reach_of = [np.where(mask, tone, tones)]   # reach_of[r]: the darkest tone within r px of each pixel
-        for crease in creases:
+        reach_of = [np.where(mask, tone, tones).astype(np.int8)]   # reach_of[r]: the darkest tone within r px
+        for crease, line in zip(creases, _crease_masks(creases, xx, yy, x0, y0)):
             spread = math.ceil(crease["width"] / 2) + 1
             while len(reach_of) <= spread:
                 reach_of.append(np.minimum.reduce([reach_of[-1], *_around(reach_of[-1], tones, NEIGHBOURS)]))
-            lines.append((_crease_mask(crease, xx, yy, x0, y0) & mask, reach_of[spread], crease["strength"]))
+            lines.append((line & mask, reach_of[spread], crease["strength"]))
     fixed = np.zeros((h, w), bool)
     for line, around, strength in lines:
         tone = np.where(line, np.minimum(tone, np.maximum(around - strength, 0)), tone)
         fixed |= line
         flat += int((line & (around == 0)).sum())
     tone = _darkest(tone, fixed, tones)
+    creased = fixed.copy()                         # the crease pixels, without the contact lines added below
 
     for _ in range(3):                             # tidying may give a part's tone to the pixel behind it, so again
         tone, contact = _border(tone, part, mask, len(layers), tones)
         fixed |= contact
         if not fixed.any():
             break
-        tone = _majority(tone, part, fixed, patch)
+        tone = _majority(tone, part, fixed, patch, creased)
         if not contact.any():
             break
-    tone = _majority(tone, np.zeros_like(part), nothing, 2)     # whatever happened above: no pixel stands alone
+    tone = _majority(tone, np.zeros_like(part), nothing, 2, creased)   # whatever happened above: no pixel stands alone
 
     out = np.full(silhouette.shape, -1)
     out[ys, xs] = tone[ys - y0, xs - x0]

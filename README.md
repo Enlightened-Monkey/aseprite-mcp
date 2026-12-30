@@ -351,7 +351,7 @@ Keep the artist's shapes, shade volumes, stand the figure on the ground (`pixel_
 
 | Tool | Description |
 |------|-------------|
-| `shade_volumes` | Takes a flat silhouette layer plus a few forms (ellipsoids, tapering capsules; parts in front stay crisp), one light, optional creases and occluders, and writes flat tones of your 3-12 colour ramp to a NEW layer with exactly the same alpha. No dithering; reports the share of each tone and warns when the figure looks bruised or flat. Smooth forms only: no texture or folds |
+| `shade_volumes` | Takes a flat silhouette layer plus a few forms (ellipsoids, tapering capsules; parts in front stay crisp), one light, optional creases and occluders, and writes flat tones of your 3-12 colour ramp, in uneven steps (wide middle tone, small dark and light accents), to a NEW layer with exactly the same alpha. No dithering; reports the share of each tone and warns when the figure looks bruised or flat. Smooth forms only: no texture or folds |
 | `check_grounding` | Looks under each foot in the ground layers (the figure is ignored): support share and `stands` / `partly over the edge` / `in the air`, plus the smallest move that fixes it. Cannot tell that a foot is sunk in, and needs foot boxes when a tail or hand hangs as low as the feet. Changes nothing |
 
 ### Locked layers
