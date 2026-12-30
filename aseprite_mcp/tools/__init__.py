@@ -31,3 +31,4 @@ from . import hygiene_tools
 from . import perspective_tools
 from . import solid_tools
 from . import composition_tools
+from . import scene_tools

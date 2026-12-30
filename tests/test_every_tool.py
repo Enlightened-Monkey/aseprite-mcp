@@ -258,6 +258,12 @@ ARGS = {
     "check_composition": {"filename": "{F}", "subject": ["body"], "overlays": [{"name": "title", "x": 0, "y": 0, "w": 8, "h": 8}]},
     "preview_crops": {"filename": "{F}", "view": "16x16", "sizes": ["24x16"], "overlays": [{"image": "{D}/in.png", "x": 1, "y": 1}]},
     "compare_versions": {"before": "{F}", "after": "{F}", "locked": ["body"]},
+    # a figure in a scene
+    "shade_volumes": {"filename": "{F}", "layer_name": "body", "ramp": ["#201020", "#804040", "#f0c0a0"],
+                      "forms": [{"kind": "ellipsoid", "center": [16, 16], "radii": [8, 8]}]},
+    "check_grounding": {"filename": "{F}", "figure": ["body"], "ground": "body"},
+    "vanishing_guides": {"filename": "{F}", "horizon": 8, "points": {"a": [40, 8]}, "through": [[4, 30]],
+                         "edges": [{"edge": [0, 0, 20, 4]}]},
     # native effects
     "adjust_hsl_native": {"filename": "{F}", "layer_name": "body", "hue": 20},
     "adjust_brightness_contrast": {"filename": "{F}", "layer_name": "body", "brightness": 10},

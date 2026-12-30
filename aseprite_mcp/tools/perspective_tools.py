@@ -1,20 +1,25 @@
-"""Perspective tools: recognise the camera of a sprite, check its edges against a camera, draw perspective guides.
+"""Perspective tools: recognise the camera of a sprite, check its edges against a camera, draw perspective guides;
+and, for scenes in true perspective, guides and checks for vanishing points (pixelart/vanishing.py).
 
 The geometry lives in aseprite_mcp.pixelart.perspective (pure numpy); these tools read and write Aseprite layers
 or plain images and hand back JSON plus a picture to look at.
 """
 import json
+import math
 import os
 
 import numpy as np
+from PIL import Image as PILImage
+from PIL import ImageDraw
 
 from .. import mcp
 from ..core import pixels
 from ..core.commands import missing
 from ..core.params import JsonText
 from ..pixelart import perspective as PE
+from ..pixelart import vanishing as VA
 from ..pixelart.camera import Camera
-from .pixelart import _ASE_EXT, _load_any, _png, _png_path, _save
+from .pixelart import _ASE_EXT, _load_any, _out_error, _png, _png_path, _save
 
 
 def _guide_mask(img):
@@ -57,6 +62,25 @@ def _reply(res, picture, output_path, source):
     if output_path:
         res["picture"] = _png_path(output_path)
     return [json.dumps(res), _png(picture)]
+
+
+def _write_guides(filename, layer_name, frame_index, canvas, draw):
+    """The layer rules of a guide tool: refuse a locked layer, a group or a layer that holds art, create a missing
+    one, let `draw(img)` add to it and save. Returns what `draw` returned."""
+    target = pixels.resolve_target(filename, layer_name)
+    if target["locked"]:
+        raise ValueError(f"layer '{layer_name}' is locked; unlock it with set_layer(filename, layer_name, "
+                         "locked=false) or pick another layer_name (nothing was written)")
+    if target["group"]:
+        raise ValueError(f"layer '{layer_name}' is a group; pick another layer_name")
+    known = target["path"]
+    img = pixels.read_image(filename, frame_index, known) if known else np.zeros_like(canvas)
+    if ((img[..., 3] > 0) & ~_guide_mask(img)).any():
+        raise ValueError(f"layer '{layer_name}' already holds art; guides go on a layer of their own (default 'guides')")
+    was = img.copy()
+    res = draw(img)
+    pixels.write_image(filename, known or layer_name, frame_index, img, create=not known, expect=was)
+    return res
 
 
 @mcp.tool()
@@ -197,19 +221,102 @@ async def draw_perspective_guides(
             raise ValueError(missing(filename))
         canvas = pixels.read_image(filename, frame_index)   # a bad frame_index fails here
         PE.draw_guides(np.zeros_like(canvas), cam, pts, cage, ell)   # a dry run: bad points fail before a layer is created
-        target = pixels.resolve_target(filename, layer_name)
-        if target["locked"]:
-            raise ValueError(f"layer '{layer_name}' is locked; unlock it with set_layer(filename, layer_name, "
-                             "locked=false) or pick another layer_name (nothing was written)")
-        if target["group"]:
-            raise ValueError(f"layer '{layer_name}' is a group; pick another layer_name")
-        known = target["path"]
-        img = pixels.read_image(filename, frame_index, known) if known else np.zeros_like(canvas)
-        if ((img[..., 3] > 0) & ~_guide_mask(img)).any():
-            raise ValueError(f"layer '{layer_name}' already holds art; guides go on a layer of their own (default 'guides')")
-        was = img.copy()
-        res = PE.draw_guides(img, cam, pts, cage, ell)
-        pixels.write_image(filename, known or layer_name, frame_index, img, create=not known, expect=was)
+        res = _write_guides(filename, layer_name, frame_index, canvas,
+                            lambda img: PE.draw_guides(img, cam, pts, cage, ell))
     except (ValueError, KeyError, TypeError) as e:
         return f"Failed to draw guides: {e}"
     return json.dumps({**res, "layer": layer_name, "camera": {**cam.to_dict(), "string": f"{cam.elevation:g},{cam.yaw:g}"}})
+
+
+def _edges_picture(composite, rows, points):
+    h, w = composite.shape[:2]
+    s = max(1, min(8, 960 // max(w, h)))
+    back = PILImage.new("RGBA", (w, h), (58, 58, 64, 255))
+    back.alpha_composite(PILImage.fromarray(composite, "RGBA"))
+    view = back.resize((w * s, h * s), PILImage.NEAREST)
+    draw = ImageDraw.Draw(view)
+
+    def at(x, y):
+        return (x + 0.5) * s, (y + 0.5) * s
+
+    for edge, name, row in rows:
+        ends = [(edge[0], edge[1]), (edge[2], edge[3])]
+        colour = (255, 255, 255, 255) if "not_judged" in row else (255, 40, 40, 255) if row["miss"] else (60, 230, 90, 255)
+        if row.get("miss"):    # where the edge should run: from its near end towards the point
+            x, y, _ = points[name]
+            near = max(ends, key=lambda p: math.hypot(p[0] - x, p[1] - y))
+            length = math.dist(*ends) / math.dist(near, (x, y))
+            draw.line([at(*near), at(near[0] + (x - near[0]) * length, near[1] + (y - near[1]) * length)],
+                      fill=(255, 255, 255, 255), width=1)
+        draw.line([at(*ends[0]), at(*ends[1])], fill=colour, width=max(1, s // 2))
+    return view
+
+
+@mcp.tool()
+async def vanishing_guides(
+    filename: str,
+    horizon: float,
+    points: JsonText,
+    through: JsonText = "",
+    edges: JsonText = "",
+    tolerance: float = 1.5,
+    layer_name: str = "guides",
+    frame_index: int = 1,
+    output_path: str = "",
+):
+    """True perspective: draw guides to vanishing points and measure how far edges miss them.
+
+    For illustrations where edges converge. Game art with a parallel camera has no vanishing points: use
+    recognize_perspective, check_perspective and draw_perspective_guides for that.
+
+    Draws on their own layer (the layer rules of draw_perspective_guides): the horizon (yellow), a cross on each
+    vanishing point that is on the canvas, and from each point a line through every `through` point to the canvas
+    edge. Only transparent pixels of that layer are written and earlier guides stay. Hide it before export.
+
+    Returns JSON: `pass` (true when at least one edge was judged and none misses), `misses` with `miss_px` (how
+    far the end nearer the point lies from the line that runs from the other end to the point) and `miss_deg`,
+    `not_judged` (zero length), `warnings` (a level vanishing point off the horizon), and a picture: edges green
+    or red, white = where a red edge should run.
+
+    Limits: you give the edges as numbers, the tool does not find them in the art; a very short edge can point
+    far off and still be within the pixel tolerance, so read `miss_deg` too.
+
+    Args:
+        filename: Aseprite file to modify
+        horizon: y of the horizon (eye level), may be off the canvas
+        points: JSON object of named vanishing points, {"main": [x, y]}; they may lie off the canvas. A point for
+            sloped or falling edges: {"at": [x, y], "level": false}
+        through: JSON list of [x, y]: guide lines through these points
+        edges: JSON list of {"edge": [x1, y1, x2, y2], "to": "<point name>"} to judge ("to" may be left out when
+            there is one point)
+        tolerance: Largest allowed miss in px (default 1.5)
+        layer_name: Guide layer (default "guides", created when missing)
+        frame_index: Frame, starting at 1
+        output_path: Also save the picture here (png)
+    """
+    if not filename.lower().endswith(_ASE_EXT):
+        return "Invalid file: vanishing_guides writes .aseprite files only"
+    try:
+        if not -VA.MAX_NUMBER <= horizon <= VA.MAX_NUMBER:
+            raise ValueError(f"horizon must be a canvas y, got {horizon}")
+        vps = VA.parse_points(_json(points, "points", {}))
+        starts = VA.parse_through(_json(through, "through", []))
+        judged = VA.parse_edges(_json(edges, "edges", []), vps)
+        res = VA.judge(judged, vps, tolerance)
+        err = _out_error(output_path, filename)
+        if err:
+            return err
+        if not os.path.exists(filename):
+            raise ValueError(missing(filename))
+        canvas = pixels.read_image(filename, frame_index)   # a bad frame_index fails here
+        drawn = _write_guides(filename, layer_name, frame_index, canvas,
+                              lambda img: VA.draw_guides(img, horizon, vps, starts))
+        warnings = VA.horizon_warnings(vps, horizon)
+        if not 0 <= horizon <= canvas.shape[0] - 1:
+            warnings.append("the horizon is off the canvas and was not drawn")
+        res.update(layer=layer_name, pixels=drawn, warnings=warnings)
+        rows = [(e, name, VA.judge_edge(e, vps[name], tolerance)) for e, name in judged]
+        picture = _edges_picture(pixels.read_image(filename, frame_index), rows, vps)
+        return _reply(res, picture, output_path, filename)
+    except (ValueError, KeyError, TypeError) as e:
+        return f"Failed to draw vanishing guides: {e}"
